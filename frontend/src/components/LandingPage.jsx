@@ -1,0 +1,1064 @@
+import { useState } from 'react';
+import { motion } from 'framer-motion';
+import {
+  Sun, Moon, Menu, X, Mail, Lock, User, Calendar,
+  CheckCircle, ArrowRight, Activity, ShieldCheck, MessageSquare,
+  Stethoscope, HeartPulse, Pill, FileText
+} from 'lucide-react';
+import {
+  signInWithPopup,
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  updateProfile,
+} from 'firebase/auth';
+import { auth, provider } from '../firebase';
+import heroDarkUrl from '../assets/hero-dark.webp';
+import heroLightUrl from '../assets/hero-light.webp';
+import { BrandMark, Card, GoogleIcon, InputField, SectionHeader } from './ui';
+import { toast } from '../utils/toast';
+
+export default function LandingPage({ onLogin, onGuestLogin, isDarkMode, setIsDarkMode }) {
+  const [authView, setAuthView] = useState('login'); // 'login' | 'signup' | 'reset'
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const [fullName, setFullName] = useState('');
+  const [dob, setDob] = useState('');
+  const [gender, setGender] = useState('unspecified');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [authError, setAuthError] = useState('');
+  const [successMsg, setSuccessMsg] = useState('');
+  const [isAuthLoading, setIsAuthLoading] = useState(false);
+
+  const scrollTo = (id) => {
+    setMobileMenuOpen(false);
+    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' });
+  };
+
+  const handleGoogleLogin = async () => {
+    try {
+      setAuthError('');
+      setSuccessMsg('');
+      if (!auth || !provider) {
+        toast('Firebase auth not configured; opening guest workspace');
+        onGuestLogin();
+        return;
+      }
+      const cred = await signInWithPopup(auth, provider);
+      onLogin({
+        uid: cred.user.uid,
+        displayName: cred.user.displayName,
+        email: cred.user.email,
+        photoURL: cred.user.photoURL,
+      });
+    } catch (error) {
+      if (error.code === 'auth/popup-closed-by-user' || error.code === 'auth/cancelled-popup-request') return;
+      if (error.code === 'auth/popup-blocked') {
+        setAuthError('Browser blocked the sign-in popup. Allow popups or open the guest demo.');
+        return;
+      }
+      setAuthError(error.message?.replace('Firebase: ', '') || 'Google sign-in failed. You can still use the guest demo.');
+    }
+  };
+
+  const handleAuthSubmit = async (e) => {
+    e.preventDefault();
+    setAuthError('');
+    setSuccessMsg('');
+    setIsAuthLoading(true);
+
+    try {
+      if (!auth) {
+        toast('Firebase auth not configured; opening guest workspace');
+        onGuestLogin();
+        return;
+      }
+
+      if (authView === 'reset') {
+        if (!email.trim()) throw new Error('Enter your email address to reset your password.');
+        await sendPasswordResetEmail(auth, email.trim());
+        setSuccessMsg('Password reset instructions sent. Check your inbox.');
+        return;
+      }
+
+      if (authView === 'login') {
+        if (!email || !password) throw new Error('Enter both email and password.');
+        const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+        onLogin({
+          uid: cred.user.uid,
+          displayName: cred.user.displayName,
+          email: cred.user.email,
+          photoURL: cred.user.photoURL,
+        });
+      } else {
+        if (!fullName.trim() || !email.trim() || !password || !confirmPassword) {
+          throw new Error('Complete all required fields.');
+        }
+        if (password !== confirmPassword) throw new Error('Passwords do not match.');
+        if (password.length < 6) throw new Error('Password must be at least 6 characters.');
+
+        const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+        await updateProfile(cred.user, { displayName: fullName.trim() });
+
+        try {
+          localStorage.setItem(
+            `hc_profile_${cred.user.uid}`,
+            JSON.stringify({ dob, gender, fullName: fullName.trim() })
+          );
+        } catch {
+          // ignore storage quota errors
+        }
+
+        try {
+          await sendEmailVerification(cred.user);
+        } catch {
+          // verification email optional
+        }
+
+        setSuccessMsg('Account created. Opening workspace');
+        onLogin({
+          uid: cred.user.uid,
+          displayName: fullName.trim(),
+          email: cred.user.email,
+          dob,
+          gender,
+        });
+      }
+    } catch (error) {
+      setAuthError(error.message?.replace('Firebase: ', '') || 'Authentication failed.');
+    } finally {
+      setIsAuthLoading(false);
+    }
+  };
+
+  const heroImageUrl = isDarkMode ? heroDarkUrl : heroLightUrl;
+  const pageBg = isDarkMode ? '#151817' : '#f0f1eb';
+
+  return (
+    <div style={{ minHeight: '100vh', background: 'var(--bg-page)', color: 'var(--text-primary)' }}>
+      {/* ── Quiet Header ── */}
+      <header
+        style={{
+          position: 'sticky',
+          top: 0,
+          zIndex: 40,
+          height: 64,
+          borderBottom: '1px solid var(--border-hairline)',
+          background: isDarkMode ? 'rgba(21, 24, 23, 0.9)' : 'rgba(240, 241, 235, 0.9)',
+          backdropFilter: 'blur(12px)',
+        }}
+      >
+        <div
+          style={{
+            maxWidth: 1160,
+            height: '100%',
+            margin: '0 auto',
+            padding: '0 24px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 16,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <BrandMark size={28} />
+            <span style={{ fontSize: 16, fontWeight: 600 }}>HealthCatch AI</span>
+          </div>
+
+          <nav className="hc-hide-mobile" style={{ display: 'flex', alignItems: 'center', gap: 24 }}>
+            {[
+              { label: 'Overview', id: 'hero-preview' },
+              { label: 'Capabilities', id: 'capabilities-section' },
+              { label: 'Triage & safety', id: 'clinical-section' },
+            ].map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => scrollTo(item.id)}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: 'var(--text-secondary)',
+                  fontSize: 14,
+                  fontWeight: 500,
+                  cursor: 'pointer',
+                  padding: '4px 0',
+                }}
+              >
+                {item.label}
+              </button>
+            ))}
+          </nav>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <button
+              type="button"
+              onClick={() => setIsDarkMode(!isDarkMode)}
+              aria-label={isDarkMode ? 'Switch to light theme' : 'Switch to dark theme'}
+              style={{
+                width: 36,
+                height: 36,
+                borderRadius: 8,
+                border: '1px solid var(--border-hairline)',
+                background: 'var(--bg-card)',
+                color: 'var(--text-secondary)',
+                display: 'grid',
+                placeItems: 'center',
+                cursor: 'pointer',
+              }}
+            >
+              {isDarkMode ? <Sun size={16} strokeWidth={1.5} /> : <Moon size={16} strokeWidth={1.5} />}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => scrollTo('auth-section')}
+              className="hc-hide-mobile"
+              style={{
+                background: 'none',
+                border: 'none',
+                color: 'var(--text-primary)',
+                fontSize: 14,
+                fontWeight: 500,
+                cursor: 'pointer',
+                padding: '0 8px',
+                height: 36,
+              }}
+            >
+              Sign in
+            </button>
+
+            <button
+              type="button"
+              onClick={onGuestLogin}
+              className="hc-hide-mobile"
+              style={{
+                height: 36,
+                padding: '0 16px',
+                borderRadius: 8,
+                border: 'none',
+                background: isDarkMode ? '#eef1ef' : 'var(--accent)',
+                color: isDarkMode ? '#151817' : '#ffffff',
+                fontSize: 13,
+                fontWeight: 500,
+                cursor: 'pointer',
+              }}
+            >
+              Open demo
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+              aria-label="Toggle navigation menu"
+              style={{
+                display: 'none',
+                width: 36,
+                height: 36,
+                borderRadius: 8,
+                border: '1px solid var(--border-hairline)',
+                background: 'var(--bg-card)',
+                color: 'var(--text-primary)',
+                placeItems: 'center',
+                cursor: 'pointer',
+              }}
+              className="hc-mobile-menu-btn"
+            >
+              {mobileMenuOpen ? <X size={18} strokeWidth={1.5} /> : <Menu size={18} strokeWidth={1.5} />}
+            </button>
+          </div>
+        </div>
+
+        {/* Inline responsive CSS for mobile header menu */}
+        <style>{`
+          @media (max-width: 768px) {
+            .hc-mobile-menu-btn { display: grid !important; }
+          }
+        `}</style>
+
+        {mobileMenuOpen && (
+          <div
+            style={{
+              background: 'var(--bg-card)',
+              borderBottom: '1px solid var(--border-hairline)',
+              padding: '16px 24px 20px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 12,
+            }}
+          >
+            <button type="button" onClick={() => scrollTo('hero-preview')} style={{ textAlign: 'left', background: 'none', border: 'none', color: 'var(--text-primary)', fontSize: 14, padding: '6px 0', cursor: 'pointer' }}>
+              Overview
+            </button>
+            <button type="button" onClick={() => scrollTo('capabilities-section')} style={{ textAlign: 'left', background: 'none', border: 'none', color: 'var(--text-primary)', fontSize: 14, padding: '6px 0', cursor: 'pointer' }}>
+              Capabilities
+            </button>
+            <button type="button" onClick={() => scrollTo('clinical-section')} style={{ textAlign: 'left', background: 'none', border: 'none', color: 'var(--text-primary)', fontSize: 14, padding: '6px 0', cursor: 'pointer' }}>
+              Triage & safety
+            </button>
+            <div style={{ display: 'flex', gap: 8, paddingTop: 8, borderTop: '1px solid var(--border-hairline)' }}>
+              <button
+                type="button"
+                onClick={() => scrollTo('auth-section')}
+                style={{ flex: 1, height: 40, borderRadius: 8, border: '1px solid var(--border-strong)', background: 'var(--bg-raised)', color: 'var(--text-primary)', fontSize: 13, fontWeight: 500, cursor: 'pointer' }}
+              >
+                Sign in
+              </button>
+              <button
+                type="button"
+                onClick={onGuestLogin}
+                style={{ flex: 1, height: 40, borderRadius: 8, border: 'none', background: 'var(--accent)', color: 'var(--accent-fg)', fontSize: 13, fontWeight: 500, cursor: 'pointer' }}
+              >
+                Open demo
+              </button>
+            </div>
+          </div>
+        )}
+      </header>
+
+      {/* ── SECTION 1: HERO SCENE + RISING WORKSPACE PREVIEW ── */}
+      <section
+        style={{
+          position: 'relative',
+          overflow: 'hidden',
+          borderBottom: '1px solid var(--border-hairline)',
+        }}
+      >
+        {/* Background generated hero photograph blended seamlessly into page ground */}
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            pointerEvents: 'none',
+            zIndex: 0,
+          }}
+        >
+          <img
+            src={heroImageUrl}
+            alt="Brushed steel clinical stethoscope resting on a quiet mineral desk surface"
+            width={1376}
+            height={768}
+            fetchPriority="high"
+            style={{
+              width: '100%',
+              height: '100%',
+              objectFit: 'cover',
+              objectPosition: 'right center',
+              display: 'block',
+            }}
+          />
+          {/* Left & bottom edge blend so typography sits on calm ground and image melts seamlessly */}
+          <div
+            style={{
+              position: 'absolute',
+              inset: 0,
+              background: isDarkMode
+                ? `linear-gradient(90deg, ${pageBg} 0%, rgba(21,24,23,0.92) 38%, rgba(21,24,23,0.35) 68%, rgba(21,24,23,0.2) 100%), linear-gradient(180deg, rgba(21,24,23,0.3) 0%, rgba(21,24,23,0) 45%, ${pageBg} 96%)`
+                : `linear-gradient(90deg, ${pageBg} 0%, rgba(240,241,235,0.92) 38%, rgba(240,241,235,0.35) 68%, rgba(240,241,235,0.12) 100%), linear-gradient(180deg, rgba(240,241,235,0.35) 0%, rgba(240,241,235,0) 45%, ${pageBg} 96%)`,
+            }}
+          />
+        </div>
+
+        {/* Hero Foreground Container */}
+        <div
+          style={{
+            position: 'relative',
+            zIndex: 1,
+            maxWidth: 1160,
+            margin: '0 auto',
+            padding: 'clamp(48px, 8vw, 96px) 24px 0',
+          }}
+        >
+          <motion.div
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.36, ease: [0.22, 1, 0.36, 1] }}
+            style={{ maxWidth: 560 }}
+          >
+            <h1
+              style={{
+                fontSize: 'clamp(36px, 5vw, 56px)',
+                fontWeight: 500,
+                lineHeight: 1.06,
+                letterSpacing: '-0.025em',
+                margin: 0,
+                color: 'var(--text-primary)',
+              }}
+            >
+              Daily vitals and clinical triage in one calm record
+            </h1>
+            <p
+              style={{
+                fontSize: 'clamp(16px, 1.8vw, 19px)',
+                lineHeight: 1.55,
+                color: 'var(--text-secondary)',
+                marginTop: 20,
+                maxWidth: '34rem',
+              }}
+            >
+              Track hydration, movement, sleep, and medications, check symptom urgency, and review prescriptions with Gemini in one place
+            </p>
+
+            <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginTop: 28 }}>
+              <button
+                type="button"
+                onClick={onGuestLogin}
+                style={{
+                  height: 44,
+                  padding: '0 20px',
+                  borderRadius: 8,
+                  border: 'none',
+                  background: isDarkMode ? '#eef1ef' : 'var(--accent)',
+                  color: isDarkMode ? '#151817' : '#ffffff',
+                  fontSize: 14,
+                  fontWeight: 500,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 8,
+                }}
+              >
+                <span>Open interactive demo</span>
+                <ArrowRight size={16} strokeWidth={1.5} />
+              </button>
+              <button
+                type="button"
+                onClick={() => scrollTo('auth-section')}
+                style={{
+                  height: 44,
+                  padding: '0 20px',
+                  borderRadius: 8,
+                  border: '1px solid var(--border-strong)',
+                  background: 'var(--bg-card)',
+                  color: 'var(--text-primary)',
+                  fontSize: 14,
+                  fontWeight: 500,
+                  cursor: 'pointer',
+                }}
+              >
+                Sign in or register
+              </button>
+            </div>
+          </motion.div>
+
+          {/* Product Workspace Preview rising from the bottom edge */}
+          <motion.div
+            id="hero-preview"
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.45, delay: 0.08, ease: [0.22, 1, 0.36, 1] }}
+            style={{
+              marginTop: 'clamp(48px, 7vw, 72px)',
+              borderRadius: '16px 16px 0 0',
+              border: '1px solid var(--border-strong)',
+              borderBottom: 'none',
+              background: 'var(--bg-deep)',
+              boxShadow: 'var(--shadow-float)',
+              overflow: 'hidden',
+            }}
+          >
+            {/* Window Top Strip */}
+            <div
+              style={{
+                height: 40,
+                padding: '0 16px',
+                borderBottom: '1px solid var(--border-hairline)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                background: 'var(--bg-deep)',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span style={{ width: 8, height: 8, borderRadius: '50%', background: 'var(--border-strong)' }} />
+                <span style={{ width: 8, height: 8, borderRadius: '50%', background: 'var(--border-strong)' }} />
+                <span style={{ width: 8, height: 8, borderRadius: '50%', background: 'var(--border-strong)' }} />
+              </div>
+              <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                HealthCatch Workspace · Overview
+              </span>
+              <span className="mono" style={{ fontSize: 11, color: 'var(--positive)', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--positive)' }} />
+                Triage active
+              </span>
+            </div>
+
+            {/* Preview Inner Split */}
+            <div style={{ display: 'grid', gridTemplateColumns: '220px minmax(0, 1fr)', background: 'var(--bg-page)' }}>
+              {/* Preview Sidebar */}
+              <div
+                className="hc-hide-mobile"
+                style={{
+                  borderRight: '1px solid var(--border-hairline)',
+                  background: 'var(--bg-deep)',
+                  padding: 16,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 4,
+                }}
+              >
+                <p style={{ fontSize: 12, color: 'var(--text-muted)', margin: '0 0 8px 8px' }}>Core wellness</p>
+                {[
+                  { label: 'Overview', icon: <Activity size={16} strokeWidth={1.5} />, active: true },
+                  { label: 'Health passport', icon: <ShieldCheck size={16} strokeWidth={1.5} />, active: false },
+                  { label: 'AI health chat', icon: <MessageSquare size={16} strokeWidth={1.5} />, active: false },
+                  { label: 'Specialists', icon: <Stethoscope size={16} strokeWidth={1.5} />, active: false },
+                  { label: 'Clinical tools', icon: <HeartPulse size={16} strokeWidth={1.5} />, active: false },
+                ].map((row) => (
+                  <div
+                    key={row.label}
+                    style={{
+                      height: 32,
+                      padding: '0 10px',
+                      borderRadius: 8,
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 8,
+                      background: row.active ? 'var(--bg-raised)' : 'transparent',
+                      color: row.active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                      fontSize: 13,
+                      fontWeight: row.active ? 500 : 400,
+                    }}
+                  >
+                    <span style={{ color: row.active ? 'var(--accent)' : 'var(--text-muted)', display: 'inline-flex' }}>
+                      {row.icon}
+                    </span>
+                    <span>{row.label}</span>
+                  </div>
+                ))}
+              </div>
+
+              {/* Preview Main Canvas */}
+              <div style={{ padding: 24, gridColumn: 'span 1' }} className="hc-preview-main">
+                <style>{`
+                  @media (max-width: 768px) {
+                    .hc-preview-main { grid-column: 1 / -1 !important; }
+                  }
+                `}</style>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 16, flexWrap: 'wrap', gap: 8 }}>
+                  <div>
+                    <h3 style={{ fontSize: 20, fontWeight: 500, margin: 0 }}>Daily wellness overview</h3>
+                    <p className="mono" style={{ fontSize: 12, color: 'var(--text-muted)', margin: '4px 0 0' }}>
+                      Baseline target · 10,000 steps / 3.0 L water
+                    </p>
+                  </div>
+                  <span className="mono" style={{ fontSize: 12, color: 'var(--accent)' }}>Score 78 / 100</span>
+                </div>
+
+                {/* 3 Compact Numeric Readouts */}
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 12, marginBottom: 16 }}>
+                  {[
+                    { label: 'Hydration today', val: '2.0 L', meta: '67% of 3.0 L goal' },
+                    { label: 'Steps logged', val: '7,420', meta: '+14% vs prior week' },
+                    { label: 'Restorative sleep', val: '7.5 hrs', meta: 'Resting HR 62 bpm' },
+                  ].map((stat) => (
+                    <div
+                      key={stat.label}
+                      style={{
+                        background: 'var(--bg-card)',
+                        border: '1px solid var(--border-hairline)',
+                        borderRadius: 12,
+                        padding: 16,
+                      }}
+                    >
+                      <p style={{ fontSize: 12, color: 'var(--text-secondary)', margin: 0 }}>{stat.label}</p>
+                      <p className="tabular" style={{ fontSize: 24, fontWeight: 500, margin: '8px 0 4px', lineHeight: 1 }}>
+                        {stat.val}
+                      </p>
+                      <p className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', margin: 0 }}>
+                        {stat.meta}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Quiet Chart & Medication Row */}
+                <div className="hc-two-col-asymmetric">
+                  <div
+                    style={{
+                      background: 'var(--bg-card)',
+                      border: '1px solid var(--border-hairline)',
+                      borderRadius: 12,
+                      padding: 16,
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 12 }}>
+                      <span style={{ fontSize: 13, fontWeight: 500 }}>7-day activity cadence</span>
+                      <span className="mono" style={{ fontSize: 12, color: 'var(--positive)' }}>+14% vs prior week</span>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'flex-end', gap: 10, height: 76 }}>
+                      {[68, 82, 74, 92, 60, 96, 74].map((h, idx) => (
+                        <div key={idx} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
+                          <div
+                            style={{
+                              width: '100%',
+                              height: `${Math.round((h / 100) * 56)}px`,
+                              borderRadius: 4,
+                              background: idx === 6 ? 'var(--accent)' : 'var(--bg-raised)',
+                              border: idx === 6 ? 'none' : '1px solid var(--border-hairline)',
+                            }}
+                          />
+                          <span className="mono" style={{ fontSize: 10, color: 'var(--text-muted)' }}>
+                            {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][idx]}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div
+                    style={{
+                      background: 'var(--bg-card)',
+                      border: '1px solid var(--border-hairline)',
+                      borderRadius: 12,
+                      padding: 16,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      justifyContent: 'space-between',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                      <span style={{ fontSize: 13, fontWeight: 500 }}>Today&apos;s doses</span>
+                      <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>2 / 3 taken</span>
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                      {[
+                        { name: 'Vitamin D3 (1000 IU)', done: true },
+                        { name: 'Omega-3 Fish Oil', done: true },
+                        { name: 'Magnesium Glycinate', done: false },
+                      ].map((dose) => (
+                        <div
+                          key={dose.name}
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            fontSize: 12,
+                            color: dose.done ? 'var(--text-muted)' : 'var(--text-primary)',
+                            textDecoration: dose.done ? 'line-through' : 'none',
+                          }}
+                        >
+                          <span>{dose.name}</span>
+                          <span className="mono" style={{ fontSize: 11, color: dose.done ? 'var(--positive)' : 'var(--text-muted)' }}>
+                            {dose.done ? 'Logged' : '22:00'}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </motion.div>
+        </div>
+      </section>
+
+      {/* ── SECTION 2: CORE CAPABILITIES (Asymmetric layout) ── */}
+      <section
+        id="capabilities-section"
+        style={{ maxWidth: 1160, margin: '0 auto', padding: '80px 24px' }}
+      >
+        <SectionHeader
+          label="Capabilities"
+          title="Organized around daily care, not noise"
+          subtitle="Track habits, carry a readable emergency health passport, and check symptoms or prescriptions without switching tools"
+        />
+
+        <div className="hc-two-col-asymmetric">
+          <Card style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 24 }}>
+            <div>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, color: 'var(--text-secondary)', marginBottom: 12 }}>
+                <Activity size={18} strokeWidth={1.5} />
+                <span style={{ fontSize: 13, fontWeight: 500 }}>Continuous vitals & habit log</span>
+              </div>
+              <h3 style={{ fontSize: 22, fontWeight: 500, margin: '0 0 8px', letterSpacing: '-0.01em' }}>
+                Hydration, steps, sleep, and daily medications in one rhythm
+              </h3>
+              <p style={{ color: 'var(--text-secondary)', fontSize: 14, margin: 0, maxWidth: '34rem' }}>
+                Log water glasses, daily step targets, sleep recovery hours, mood check-ins, and supplement checklists. Your weekly summary and wellness score recalculate as you log.
+              </p>
+            </div>
+
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                gap: 12,
+                paddingTop: 16,
+                borderTop: '1px solid var(--border-hairline)',
+              }}
+            >
+              <div>
+                <p className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', margin: 0 }}>Water target</p>
+                <p className="tabular" style={{ fontSize: 20, fontWeight: 500, margin: '4px 0 0' }}>3.0 L</p>
+              </div>
+              <div>
+                <p className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', margin: 0 }}>Step cadence</p>
+                <p className="tabular" style={{ fontSize: 20, fontWeight: 500, margin: '4px 0 0' }}>10,000</p>
+              </div>
+              <div>
+                <p className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', margin: 0 }}>Breath pacer</p>
+                <p className="tabular" style={{ fontSize: 20, fontWeight: 500, margin: '4px 0 0' }}>4-7-8s</p>
+              </div>
+            </div>
+          </Card>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <Card>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--text-secondary)', marginBottom: 8 }}>
+                <ShieldCheck size={18} strokeWidth={1.5} />
+                <span style={{ fontSize: 13, fontWeight: 500 }}>Digital Health Passport</span>
+              </div>
+              <h3 style={{ fontSize: 18, fontWeight: 500, margin: '0 0 6px' }}>Portable emergency summary card</h3>
+              <p style={{ color: 'var(--text-secondary)', fontSize: 13, margin: 0 }}>
+                Store blood group, known allergies, and emergency contact details in a printable card with a responder QR matrix.
+              </p>
+            </Card>
+
+            <Card>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--text-secondary)', marginBottom: 8 }}>
+                <FileText size={18} strokeWidth={1.5} />
+                <span style={{ fontSize: 13, fontWeight: 500 }}>Multimodal review & triage</span>
+              </div>
+              <h3 style={{ fontSize: 18, fontWeight: 500, margin: '0 0 6px' }}>Explain lab panels and screen urgent signs</h3>
+              <p style={{ color: 'var(--text-secondary)', fontSize: 13, margin: 0 }}>
+                Attach a prescription photo or blood panel PDF for plain-language explanations, or run symptom severity and BMR/TDEE calculators.
+              </p>
+            </Card>
+          </div>
+        </div>
+      </section>
+
+      {/* ── SECTION 3: CLINICAL TRIAGE & PRINCIPLES ── */}
+      <section
+        id="clinical-section"
+        style={{
+          borderTop: '1px solid var(--border-hairline)',
+          borderBottom: '1px solid var(--border-hairline)',
+          background: 'var(--bg-deep)',
+        }}
+      >
+        <div style={{ maxWidth: 1160, margin: '0 auto', padding: '80px 24px' }}>
+          <SectionHeader
+            label="Triage & clinical utilities"
+            title="Structured guidance backed by deterministic safety checks"
+            subtitle="Emergency keywords are screened locally before any model request, with immediate crisis numbers when needed"
+          />
+
+          <div className="hc-two-col-equal">
+            {[
+              {
+                icon: <MessageSquare size={18} strokeWidth={1.5} />,
+                title: 'Gemini chat with offline clinical fallback',
+                desc: 'Switches across General, Symptoms, Counselor, and Nutrition modes. If the server key is absent or busy, deterministic guidance keeps answering.',
+              },
+              {
+                icon: <HeartPulse size={18} strokeWidth={1.5} />,
+                title: 'Red-flag screening and regional helplines',
+                desc: 'Detects urgent terms such as chest pain, breathing distress, or self-harm and surfaces 112, 911, 999, and 988 hotlines right away.',
+              },
+              {
+                icon: <Pill size={18} strokeWidth={1.5} />,
+                title: 'Metabolic and cardio zone calculators',
+                desc: 'Computes BMI, Mifflin-St Jeor BMR, activity-adjusted TDEE, target daily water volume, and aerobic heart-rate zones.',
+              },
+              {
+                icon: <Stethoscope size={18} strokeWidth={1.5} />,
+                title: 'Specialist directory and simulated telehealth',
+                desc: 'Filter clinicians by specialty, schedule appointment slots, and test a preview telehealth room that exports visit notes to your vault.',
+              },
+            ].map((item) => (
+              <Card key={item.title}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, color: 'var(--accent)', marginBottom: 8 }}>
+                  {item.icon}
+                  <h3 style={{ fontSize: 16, fontWeight: 500, color: 'var(--text-primary)', margin: 0 }}>{item.title}</h3>
+                </div>
+                <p style={{ fontSize: 13, color: 'var(--text-secondary)', margin: 0, lineHeight: 1.55 }}>{item.desc}</p>
+              </Card>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* ── SECTION 4: AUTHENTICATION & DEMO ENTRY ── */}
+      <section id="auth-section" style={{ padding: '80px 24px 96px', display: 'flex', justifyContent: 'center' }}>
+        <div
+          style={{
+            width: '100%',
+            maxWidth: 440,
+            background: 'var(--bg-card)',
+            border: '1px solid var(--border-strong)',
+            borderRadius: 16,
+            padding: 32,
+            boxShadow: 'var(--shadow-float)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 20 }}>
+            <BrandMark size={28} />
+            <span style={{ fontSize: 16, fontWeight: 600 }}>HealthCatch AI</span>
+          </div>
+
+          <h2 style={{ fontSize: 22, fontWeight: 500, margin: '0 0 6px' }}>
+            {authView === 'login' ? 'Sign in to your record' : authView === 'signup' ? 'Create an account' : 'Reset password'}
+          </h2>
+          <p style={{ fontSize: 13, color: 'var(--text-secondary)', margin: '0 0 20px' }}>
+            {authView === 'login'
+              ? 'Access your personal health passport, medications, and AI triage chat'
+              : authView === 'signup'
+              ? 'Set up your profile details or explore directly in guest demo mode'
+              : 'Enter your account email to receive password reset instructions'}
+          </p>
+
+          {authError && (
+            <div
+              style={{
+                background: 'var(--negative-soft)',
+                border: '1px solid var(--negative)',
+                color: 'var(--negative)',
+                padding: '10px 12px',
+                borderRadius: 8,
+                marginBottom: 16,
+                fontSize: 13,
+              }}
+            >
+              {authError}
+            </div>
+          )}
+
+          {successMsg && (
+            <div
+              style={{
+                background: 'var(--positive-soft)',
+                border: '1px solid var(--positive)',
+                color: 'var(--positive)',
+                padding: '10px 12px',
+                borderRadius: 8,
+                marginBottom: 16,
+                fontSize: 13,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+              }}
+            >
+              <CheckCircle size={15} strokeWidth={1.5} />
+              <span>{successMsg}</span>
+            </div>
+          )}
+
+          <form onSubmit={handleAuthSubmit}>
+            {authView === 'signup' && (
+              <>
+                <InputField
+                  icon={<User size={16} strokeWidth={1.5} />}
+                  type="text"
+                  placeholder="Full name"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  required
+                />
+                <div style={{ display: 'flex', gap: 12 }}>
+                  <InputField
+                    icon={<Calendar size={16} strokeWidth={1.5} />}
+                    type="date"
+                    value={dob}
+                    onChange={(e) => setDob(e.target.value)}
+                    style={{ flex: 1 }}
+                  />
+                  <div style={{ flex: 1, marginBottom: 12 }}>
+                    <select
+                      value={gender}
+                      onChange={(e) => setGender(e.target.value)}
+                      style={{
+                        width: '100%',
+                        height: 40,
+                        background: 'var(--input-bg)',
+                        border: '1px solid var(--border-strong)',
+                        borderRadius: 8,
+                        color: 'var(--text-primary)',
+                        padding: '0 12px',
+                        fontSize: 13,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <option value="unspecified">Gender: Other</option>
+                      <option value="male">Male</option>
+                      <option value="female">Female</option>
+                    </select>
+                  </div>
+                </div>
+              </>
+            )}
+
+            <InputField
+              icon={<Mail size={16} strokeWidth={1.5} />}
+              type="email"
+              placeholder="Email address"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              required
+            />
+
+            {authView !== 'reset' && (
+              <InputField
+                icon={<Lock size={16} strokeWidth={1.5} />}
+                type="password"
+                placeholder="Password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                required
+              />
+            )}
+
+            {authView === 'signup' && (
+              <InputField
+                icon={<Lock size={16} strokeWidth={1.5} />}
+                type="password"
+                placeholder="Confirm password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                required
+              />
+            )}
+
+            {authView === 'login' && (
+              <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 12 }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthView('reset');
+                    setAuthError('');
+                    setSuccessMsg('');
+                  }}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    color: 'var(--text-secondary)',
+                    fontSize: 12,
+                    cursor: 'pointer',
+                    padding: 0,
+                  }}
+                >
+                  Forgot password?
+                </button>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={isAuthLoading}
+              style={{
+                width: '100%',
+                height: 44,
+                borderRadius: 8,
+                border: 'none',
+                background: isDarkMode ? '#eef1ef' : 'var(--accent)',
+                color: isDarkMode ? '#151817' : '#ffffff',
+                fontSize: 14,
+                fontWeight: 500,
+                cursor: 'pointer',
+              }}
+            >
+              {isAuthLoading
+                ? 'Please wait...'
+                : authView === 'login'
+                ? 'Sign in'
+                : authView === 'signup'
+                ? 'Create account'
+                : 'Send reset email'}
+            </button>
+          </form>
+
+          <button
+            type="button"
+            onClick={onGuestLogin}
+            style={{
+              width: '100%',
+              height: 40,
+              marginTop: 12,
+              borderRadius: 8,
+              border: '1px solid var(--border-strong)',
+              background: 'var(--bg-raised)',
+              color: 'var(--text-primary)',
+              fontSize: 13,
+              fontWeight: 500,
+              cursor: 'pointer',
+            }}
+          >
+            Continue in guest demo mode
+          </button>
+
+          <div style={{ display: 'flex', alignItems: 'center', margin: '16px 0', gap: 12 }}>
+            <div style={{ flex: 1, height: 1, background: 'var(--border-hairline)' }} />
+            <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>or</span>
+            <div style={{ flex: 1, height: 1, background: 'var(--border-hairline)' }} />
+          </div>
+
+          <button
+            type="button"
+            onClick={handleGoogleLogin}
+            style={{
+              width: '100%',
+              height: 40,
+              borderRadius: 8,
+              border: '1px solid var(--border-strong)',
+              background: 'var(--bg-page)',
+              color: 'var(--text-primary)',
+              fontSize: 13,
+              fontWeight: 500,
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 8,
+            }}
+          >
+            <GoogleIcon size={16} />
+            <span>Continue with Google</span>
+          </button>
+
+          <p style={{ textAlign: 'center', marginTop: 16, fontSize: 13, color: 'var(--text-secondary)', marginBottom: 0 }}>
+            {authView === 'login' ? 'New to HealthCatch AI? ' : 'Already have an account? '}
+            <button
+              type="button"
+              onClick={() => {
+                setAuthView(authView === 'login' ? 'signup' : 'login');
+                setAuthError('');
+                setSuccessMsg('');
+              }}
+              style={{
+                background: 'none',
+                border: 'none',
+                color: 'var(--accent)',
+                fontWeight: 500,
+                cursor: 'pointer',
+                padding: 0,
+              }}
+            >
+              {authView === 'login' ? 'Create an account' : 'Sign in'}
+            </button>
+          </p>
+        </div>
+      </section>
+
+      {/* ── FOOTER ── */}
+      <footer
+        style={{
+          padding: '24px',
+          borderTop: '1px solid var(--border-hairline)',
+          textAlign: 'center',
+          color: 'var(--text-muted)',
+          fontSize: 12,
+          lineHeight: 1.6,
+        }}
+      >
+        <p style={{ margin: 0 }}>© 2026 HealthCatch AI</p>
+        <p style={{ margin: '4px 0 0' }}>
+          Educational wellness tracking and symptom triage support only. For medical emergencies, call 112, 911, or 999 immediately.
+        </p>
+      </footer>
+    </div>
+  );
+}
