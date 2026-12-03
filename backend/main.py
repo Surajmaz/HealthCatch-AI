@@ -15,12 +15,13 @@ import requests
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT_DIR = os.path.dirname(BASE_DIR)
 
-# Load local .env files without overriding platform environment variables (e.g. Vercel)
-load_dotenv(dotenv_path=os.path.join(BASE_DIR, ".env"), override=False)
+# Load local .env files if present without overwriting non-empty platform env vars
+_existing_key = os.getenv("GEMINI_API_KEY", "").strip()
+load_dotenv(dotenv_path=os.path.join(BASE_DIR, ".env"), override=not bool(_existing_key))
 load_dotenv(dotenv_path=os.path.join(ROOT_DIR, ".env"), override=False)
 
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL_OVERRIDE = os.getenv("GEMINI_MODEL", "").strip()
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip().strip('"').strip("'")
+GEMINI_MODEL_OVERRIDE = os.getenv("GEMINI_MODEL", "").strip().strip('"').strip("'")
 
 DEFAULT_ORIGINS = [
     "http://localhost:5173",
@@ -42,10 +43,13 @@ for vercel_env_var in ("VERCEL_URL", "VERCEL_BRANCH_URL", "VERCEL_PROJECT_PRODUC
 
 MODELS_TO_TRY = [
     *([GEMINI_MODEL_OVERRIDE] if GEMINI_MODEL_OVERRIDE else []),
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
+    "gemini-3.5-flash-lite",
+    "gemini-3-flash-preview",
+    "gemini-flash-lite-latest",
+    "gemini-3.1-flash-lite",
+    "gemini-3.5-flash",
     "gemini-flash-latest",
-    "gemini-2.5-pro",
+    "gemini-2.5-flash",
 ]
 
 SERVER_START_TIME = time.time()
@@ -468,7 +472,7 @@ async def chat_with_agent(
                     headers=headers,
                     params={"key": GEMINI_API_KEY},
                     json=payload,
-                    timeout=12,
+                    timeout=8,
                 )
                 response_json = response.json()
             except requests.exceptions.Timeout:
