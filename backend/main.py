@@ -81,7 +81,7 @@ client_requests = defaultdict(list)
 
 @app.middleware("http")
 async def rate_limit_middleware(request: Request, call_next):
-    if request.method == "POST" and (request.url.path.startswith("/chat") or request.url.path.startswith("/api")):
+    if request.method == "POST" and request.url.path.startswith(("/chat", "/api", "/symptom-triage", "/health-metrics")):
         forwarded = request.headers.get("x-forwarded-for", "")
         client_ip = forwarded.split(",")[0].strip() if forwarded else (request.client.host if request.client else "unknown")
         now = time.time()
@@ -204,6 +204,7 @@ def generate_offline_fallback_response(message: str, mode: str = "general") -> s
 
 
 # ── Health & Diagnostics Endpoints ───────────────────────────────────────
+@app.get("/")
 @app.get("/api")
 @app.get("/api/health")
 @app.get("/health")
@@ -225,6 +226,7 @@ async def health_check():
 
 
 @app.get("/api/emergency-hotlines")
+@app.get("/emergency-hotlines")
 async def get_emergency_hotlines():
     """Provides regional crisis lines and emergency contact numbers."""
     return {"countries": CRISIS_HOTLINES_GLOBAL}
@@ -232,6 +234,7 @@ async def get_emergency_hotlines():
 
 # ── Symptom Triage Assessment Endpoint ───────────────────────────────────
 @app.post("/api/symptom-triage")
+@app.post("/symptom-triage")
 async def triage_symptoms(
     symptom_description: str = Form(...),
     duration_days: int = Form(1),
@@ -291,6 +294,7 @@ async def triage_symptoms(
 
 # ── Health Metrics Calculator Endpoint ───────────────────────────────────
 @app.post("/api/health-metrics")
+@app.post("/health-metrics")
 async def calculate_health_metrics(
     weight_kg: float = Form(...),
     height_cm: float = Form(...),

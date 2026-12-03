@@ -1,8 +1,0 @@
-{
-  "name": "healthcatch-ai",
-  "private": true,
-  "type": "module",
-  "scripts": {
-    "build": "cd frontend && npm ci && npm run build"
-  }
-}

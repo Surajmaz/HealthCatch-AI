@@ -1,6 +1,6 @@
 # HealthCatch AI
 
-Personal health tracking, clinical triage, and multimodal Gemini guidance built with React, Vite, FastAPI (local dev), and Vercel Serverless Functions (production).
+Personal health tracking, clinical triage, and multimodal Gemini guidance built with React, Vite, and FastAPI, configured for Vercel Services multi-service deployment.
 
 ---
 
@@ -20,18 +20,10 @@ Personal health tracking, clinical triage, and multimodal Gemini guidance built 
 
 ```text
 HealthCatch-AI/
-├── api/
-│   ├── _lib/clinical.js         # Shared serverless clinical triage, Gemini models, and helpers
-│   ├── chat.js                  # POST /api/chat (Vercel Serverless Function)
-│   ├── emergency-hotlines.js    # GET  /api/emergency-hotlines
-│   ├── health-metrics.js        # POST /api/health-metrics
-│   ├── health.js                # GET  /api/health
-│   └── symptom-triage.js        # POST /api/symptom-triage
-├── backend/
-│   ├── __init__.py
-│   ├── main.py                  # Local FastAPI server with matching /api/* endpoints
+├── backend/                     # Vercel Service: backend (FastAPI)
+│   ├── main.py                  # FastAPI app (/api/health, /api/chat, /api/symptom-triage, /api/health-metrics)
 │   └── requirements.txt
-├── frontend/
+├── frontend/                    # Vercel Service: frontend (Vite + React)
 │   ├── public/favicon.svg
 │   ├── src/
 │   │   ├── assets/hero-dark.webp
@@ -52,27 +44,28 @@ HealthCatch-AI/
 │   │   └── index.css
 │   ├── .env.example
 │   ├── package.json
-│   └── vite.config.js           # Proxies /api to http://127.0.0.1:8000 in local dev
-├── package.json                 # Root ESM config for Vercel Node.js /api serverless functions
-├── vercel.json                  # Builds frontend/dist as static CDN + SPA fallback + /api/* functions
+│   └── vite.config.js           # Proxies /api to http://127.0.0.1:8000 when running Vite standalone
+├── vercel.json                  # Vercel Services configuration (backend + frontend + public rewrites)
 └── README.md
 ```
 
 ---
 
-## Deploy on Vercel (Single Project)
+## Deploy on Vercel (Multi-Service Project)
 
-This repository uses `vercel.json` (`"framework": null`, `"outputDirectory": "frontend/dist"`) with native Node.js serverless functions under `api/` so static frontend pages serve from Vercel's CDN and `/api/*` routes execute serverlessly on the same `*.vercel.app` origin.
+`vercel.json` defines two Vercel Services under one project:
+- `backend` (`root: "backend"`, `framework: "fastapi"`, `entrypoint: "main.py"`), exposed publicly on `/api/(.*)`
+- `frontend` (`root: "frontend"`, `framework: "vite"`), exposed publicly on `/(.*)`
+
+Because the React SPA runs in the browser and calls `/api/*` directly on the same origin, no internal service-to-service `bindings` are required.
 
 1. Push the repository to GitHub, GitLab, or Bitbucket.
-2. In the **Vercel Dashboard**, import the repository:
-   - Keep **Root Directory** as `.`.
-   - Ensure **Framework Preset** is **Other** (not FastAPI).
+2. Import the repository in the **Vercel Dashboard** (keep **Root Directory** as `.`).
 3. Add Environment Variables in **Project Settings → Environment Variables**:
-   - **Backend**
+   - **Backend (`Type: Secret`)**
      - `GEMINI_API_KEY` — Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey)
      - `GEMINI_MODEL` — optional override (defaults to `gemini-3.5-flash-lite`)
-   - **Frontend (optional — omit for guest demo mode)**
+   - **Frontend (`Type: Config` — required by Vercel for `VITE_*` prefixes)**
      - `VITE_FIREBASE_API_KEY`
      - `VITE_FIREBASE_AUTH_DOMAIN`
      - `VITE_FIREBASE_PROJECT_ID`
@@ -80,9 +73,9 @@ This repository uses `vercel.json` (`"framework": null`, `"outputDirectory": "fr
      - `VITE_FIREBASE_MESSAGING_SENDER_ID`
      - `VITE_FIREBASE_APP_ID`
      - `VITE_FIREBASE_MEASUREMENT_ID`
-   - Leave `VITE_API_URL` unset so all API calls route directly to `/api/*` on your Vercel domain.
-4. Redeploy. Once live, verify:
-   - `<your-app>.vercel.app/` loads the HealthCatch AI landing page.
+   - Leave `VITE_API_URL` unset so frontend API requests route to `/api/*` on the same Vercel domain.
+4. Deploy and verify:
+   - `<your-app>.vercel.app/` serves the Vite frontend.
    - `<your-app>.vercel.app/api/health` returns `{"status":"healthy","api_key_configured":true,...}`.
 5. If using Firebase Authentication, add `<your-app>.vercel.app` under **Firebase Console → Authentication → Settings → Authorized domains**.
 
@@ -90,32 +83,29 @@ This repository uses `vercel.json` (`"framework": null`, `"outputDirectory": "fr
 
 ## Local Development
 
-### 1. Backend (FastAPI)
-
+### Option A: Vercel CLI (`vercel dev`)
+Runs both services together locally with the same rewrites as production:
 ```bash
-cd backend
-python -m venv venv
-source venv/bin/activate   # Windows: venv\Scripts\activate
-pip install -r requirements.txt
+vercel dev
 ```
 
-Create `backend/.env`:
-```env
-GEMINI_API_KEY=your_gemini_api_key_here
-```
-
-Start the FastAPI server:
-```bash
-uvicorn main:app --reload
-```
-
-### 2. Frontend (Vite)
-
-```bash
-cd frontend
-npm install
-cp .env.example .env
-npm run dev
-```
-
-Visit `http://localhost:5173`. Vite proxies `/api/*` calls automatically to `http://127.0.0.1:8000` without needing `VITE_API_URL` set.
+### Option B: Standalone Backend + Frontend
+1. **Backend:**
+   ```bash
+   cd backend
+   python -m venv venv
+   source venv/bin/activate   # Windows: venv\Scripts\activate
+   pip install -r requirements.txt
+   ```
+   Create `backend/.env` with `GEMINI_API_KEY=...`, then run:
+   ```bash
+   uvicorn main:app --reload
+   ```
+2. **Frontend:**
+   ```bash
+   cd frontend
+   npm install
+   cp .env.example .env
+   npm run dev
+   ```
+   Visit `http://localhost:5173`. Vite proxies `/api/*` to `http://127.0.0.1:8000`.
