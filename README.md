@@ -49,42 +49,55 @@ HealthCatch-AI/
 
 ## Complete Environment Variables Reference
 
-Copy [backend/.env.example](backend/.env.example) to `backend/.env` and [frontend/.env.example](frontend/.env.example) to `frontend/.env` for local runs, or add them in **Vercel Dashboard → Project Settings → Environment Variables**.
+Copy [backend/.env.example](backend/.env.example) to `backend/.env` and [frontend/.env.example](frontend/.env.example) to `frontend/.env` for local runs, or add them in [Vercel Dashboard → Project Settings → Environment Variables](https://vercel.com/dashboard).
 
 > **Vercel Visibility Rule:** Vercel blocks `VITE_*` variables from using `Visibility: Secret`. Add all `VITE_*` frontend variables with **`Visibility: Config`** and all backend keys with **`Visibility: Secret`**.
 
+### Direct Resource Links for Every Key
+
+- **Google Gemini (`GEMINI_API_KEY`)**: [Google AI Studio — API Keys](https://aistudio.google.com/apikey) (Gemini models reference: [ai.google.dev/gemini-api/docs/models](https://ai.google.dev/gemini-api/docs/models))
+- **Email OTP — Option A (`RESEND_API_KEY`, `RESEND_FROM`)**: [Resend API Keys](https://resend.com/api-keys) · [Resend Verified Domains](https://resend.com/domains)
+- **Email OTP — Option B (`SMTP_HOST`, `SMTP_USER`, `SMTP_PASS`)**: [Google Account App Passwords](https://myaccount.google.com/apppasswords) (`smtp.gmail.com`, port `587`) or [Brevo SMTP Keys](https://app.brevo.com/settings/keys/smtp)
+- **Supabase (`SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`)**: [Vercel Supabase Integration](https://vercel.com/integrations/supabase) · [Supabase Project API Settings](https://supabase.com/dashboard/project/_/settings/api) · [Supabase SQL Editor](https://supabase.com/dashboard/project/_/sql/new)
+- **Firebase Auth (`VITE_FIREBASE_*`, `FIREBASE_WEB_API_KEY`)**: [Firebase Console](https://console.firebase.google.com/) (Project Settings → General → Your Web App; Authentication → Sign-in method; Authentication → Settings → Authorized domains)
+- **Vercel Hosting & Services Docs**: [Vercel Dashboard](https://vercel.com/dashboard) · [Vercel Services Documentation](https://vercel.com/docs/services)
+- **Random Secret Generation (`OTP_SECRET`, `ADMIN_PASSKEY`, `ADMIN_SECRET`, `CRON_SECRET`)**: Generate locally so secrets never leave your machine:
+  ```bash
+  python3 -c "import secrets; print(secrets.token_hex(32))"
+  ```
+
 ### Backend Variables (`Visibility: Secret`)
 
-| Variable | Required | Purpose |
+| Variable | Required | Where to Get It |
 | --- | --- | --- |
-| `GEMINI_API_KEY` | Recommended | Google AI Studio key for live `/api/chat` responses (falls back offline if unset) |
-| `GEMINI_MODEL` | Optional | Override primary Gemini model (default: `gemini-3.5-flash-lite`) |
-| `RESEND_API_KEY` | Yes (or SMTP) | Sends 6-digit verification OTP emails via Resend API |
-| `RESEND_FROM` | Optional | Sender address for Resend (default: `HealthCatch AI <onboarding@resend.dev>`) |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Alternative | Standard SMTP transport used automatically when `RESEND_API_KEY` is blank |
-| `OTP_SECRET` | Optional | Secret HMAC key signing 10-minute stateless OTP tokens across serverless workers |
-| `SUPABASE_URL` | Required for Admin/14d | Supabase project URL (auto-set when connecting Supabase integration in Vercel) |
-| `SUPABASE_SERVICE_ROLE_KEY` | Required for Admin/14d | Supabase service-role secret key (backend-only; never expose in frontend) |
-| `FIREBASE_WEB_API_KEY` | Recommended | Firebase Web API key used by backend to verify bearer ID tokens (`VITE_FIREBASE_API_KEY` also read on Vercel) |
-| `ADMIN_EMAILS` | Required for Admin | Comma-separated allowlist of admin emails allowed to unlock the Admin Console |
-| `ADMIN_PASSKEY` | Required for Admin | Strong passphrase checked alongside `ADMIN_EMAILS` (5 failed attempts lock IP 15 min) |
-| `ADMIN_SECRET` | Optional | Custom HMAC key signing 30-minute `X-Admin-Session` tokens |
-| `CRON_SECRET` | Optional | Bearer secret guarding `GET /api/cron/purge-deleted-accounts` |
+| `GEMINI_API_KEY` | Recommended | [Google AI Studio API Keys](https://aistudio.google.com/apikey) |
+| `GEMINI_MODEL` | Optional | Model ID override (default: `gemini-3.5-flash-lite`) — [Gemini Models](https://ai.google.dev/gemini-api/docs/models) |
+| `RESEND_API_KEY` | Yes (or SMTP) | [Resend API Keys](https://resend.com/api-keys) — sends 6-digit OTP emails |
+| `RESEND_FROM` | Optional | [Resend Domains](https://resend.com/domains) (default: `HealthCatch AI <onboarding@resend.dev>`) |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Alternative | [Google App Passwords](https://myaccount.google.com/apppasswords) or [Brevo SMTP](https://app.brevo.com/settings/keys/smtp) |
+| `OTP_SECRET` | Optional | Local `secrets.token_hex(32)` — signs 10-minute stateless OTP tokens |
+| `SUPABASE_URL` | Required for Admin/14d | [Supabase API Settings](https://supabase.com/dashboard/project/_/settings/api) or [Vercel Supabase Integration](https://vercel.com/integrations/supabase) |
+| `SUPABASE_SERVICE_ROLE_KEY` | Required for Admin/14d | [Supabase API Settings (`service_role`)](https://supabase.com/dashboard/project/_/settings/api) |
+| `FIREBASE_WEB_API_KEY` | Recommended | [Firebase Console → Project Settings → Web API Key](https://console.firebase.google.com/) |
+| `ADMIN_EMAILS` | Required for Admin | Comma-separated admin email addresses allowed to unlock Admin Console |
+| `ADMIN_PASSKEY` | Required for Admin | Local random passphrase checked alongside `ADMIN_EMAILS` |
+| `ADMIN_SECRET` | Optional | Local `secrets.token_hex(32)` — signs 30-minute `X-Admin-Session` tokens |
+| `CRON_SECRET` | Optional | Local `secrets.token_hex(32)` — protects `GET /api/cron/purge-deleted-accounts` |
 | `ALLOWED_ORIGINS` | Optional | Comma-separated origins for CORS when hosting frontend/backend separately |
 
 ### Frontend Variables (`Visibility: Config`)
 
-| Variable | Required | Purpose |
+| Variable | Required | Where to Get It |
 | --- | --- | --- |
 | `VITE_API_URL` | Leave empty | Leave unset on Vercel & Vite proxy so requests use same-origin `/api/*` |
-| `VITE_FIREBASE_API_KEY` | Required for Auth | Firebase Web SDK API key (leave empty locally to run in Guest Demo only) |
-| `VITE_FIREBASE_AUTH_DOMAIN` | Required for Auth | Bare Firebase domain (e.g. `your-project.firebaseapp.com`, no `https://` or quotes) |
-| `VITE_FIREBASE_PROJECT_ID` | Required for Auth | Firebase Project ID |
-| `VITE_FIREBASE_STORAGE_BUCKET` | Optional | Firebase storage bucket |
-| `VITE_FIREBASE_MESSAGING_SENDER_ID` | Optional | Firebase sender ID |
-| `VITE_FIREBASE_APP_ID` | Required for Auth | Firebase App ID |
-| `VITE_FIREBASE_MEASUREMENT_ID` | Optional | Firebase Analytics ID |
-| `VITE_ADMIN_PATH` | Recommended | Custom stealth URL path for the Admin Console (default: `/__hc-ops-vault`) |
+| `VITE_FIREBASE_API_KEY` | Required for Auth | [Firebase Console → Project Settings → Your apps](https://console.firebase.google.com/) |
+| `VITE_FIREBASE_AUTH_DOMAIN` | Required for Auth | Same Firebase Web SDK config (bare domain e.g. `your-app.firebaseapp.com`, no `https://`) |
+| `VITE_FIREBASE_PROJECT_ID` | Required for Auth | Same Firebase Web SDK config |
+| `VITE_FIREBASE_STORAGE_BUCKET` | Optional | Same Firebase Web SDK config |
+| `VITE_FIREBASE_MESSAGING_SENDER_ID` | Optional | Same Firebase Web SDK config |
+| `VITE_FIREBASE_APP_ID` | Required for Auth | Same Firebase Web SDK config |
+| `VITE_FIREBASE_MEASUREMENT_ID` | Optional | Same Firebase Web SDK config |
+| `VITE_ADMIN_PATH` | Recommended | Choose your own hidden route path (e.g. `/__ops-7391`, default `/__hc-ops-vault`) |
 
 ---
 
