@@ -2,6 +2,7 @@ import { useState, useEffect, lazy, Suspense } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { onAuthStateChanged } from 'firebase/auth';
 import { Loader2 } from 'lucide-react';
+import { Analytics } from '@vercel/analytics/react';
 import { auth } from './firebase';
 import { ToastHost } from './components/ui';
 import LandingPage from './components/LandingPage';
@@ -77,6 +78,7 @@ function App() {
 
   return (
     <>
+      <Analytics />
       <ToastHost />
       <AnimatePresence mode="wait">
         {!isLoggedIn ? (
