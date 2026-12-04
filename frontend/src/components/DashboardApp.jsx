@@ -1702,7 +1702,7 @@ export default function DashboardApp({
                             </div>
                             <div>
                               <p className="mono" style={{ fontSize: 11, color: '#76807c', margin: 0 }}>Emergency phone</p>
-                              <p className="mono" style={{ fontSize: 13, fontWeight: 500, margin: '2px 0 0' }}>{userEmergencyContact}</p>
+                              <p className="mono" style={{ fontSize: 13, fontWeight: 500, margin: '2px 0 0' }}>{userEmergencyContact || 'Not set'}</p>
                             </div>
                             <div>
                               <p className="mono" style={{ fontSize: 11, color: '#76807c', margin: 0 }}>Tier</p>
@@ -1747,8 +1747,9 @@ export default function DashboardApp({
                               `ID: #HC-9482`,
                               `Age: ${userAge}`,
                               `Blood Group: ${userBloodGroup}`,
-                              `Emergency Contact: ${userEmergencyContact}`,
+                              `Emergency Contact: ${userEmergencyContact || 'Not set'}`,
                               `Allergies: ${allergies.join(', ') || 'None'}`,
+                              `Medications: ${medications.map((m) => `${m.name} (${m.time})`).join(', ') || 'None'}`,
                               `Generated: ${new Date().toISOString()}`,
                             ].join('\n');
                             downloadTextFile('HealthCatch_Passport_Summary.txt', content);
@@ -2379,45 +2380,66 @@ export default function DashboardApp({
                     <h2 style={{ fontSize: 24, fontWeight: 500, margin: '4px 0 0' }}>AI Health Chat</h2>
                   </div>
 
-                  <div
-                    style={{
-                      display: 'inline-flex',
-                      gap: 4,
-                      background: 'var(--bg-raised)',
-                      padding: 4,
-                      borderRadius: 8,
-                      border: '1px solid var(--border-hairline)',
-                    }}
-                  >
-                    {[
-                      { id: 'general', label: 'General' },
-                      { id: 'symptoms', label: 'Symptoms' },
-                      { id: 'mental_health', label: 'Counselor' },
-                      { id: 'nutrition', label: 'Nutrition' },
-                    ].map((m) => {
-                      const active = chatMode === m.id;
-                      return (
-                        <button
-                          key={m.id}
-                          type="button"
-                          onClick={() => setChatMode(m.id)}
-                          style={{
-                            height: 28,
-                            padding: '0 10px',
-                            borderRadius: 6,
-                            border: 'none',
-                            background: active ? 'var(--bg-card)' : 'transparent',
-                            color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
-                            fontSize: 12,
-                            fontWeight: 500,
-                            cursor: 'pointer',
-                            boxShadow: active ? 'var(--shadow-sm)' : 'none',
-                          }}
-                        >
-                          {m.label}
-                        </button>
-                      );
-                    })}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <div
+                      style={{
+                        display: 'inline-flex',
+                        gap: 4,
+                        background: 'var(--bg-raised)',
+                        padding: 4,
+                        borderRadius: 8,
+                        border: '1px solid var(--border-hairline)',
+                      }}
+                    >
+                      {[
+                        { id: 'general', label: 'General' },
+                        { id: 'symptoms', label: 'Symptoms' },
+                        { id: 'mental_health', label: 'Counselor' },
+                        { id: 'nutrition', label: 'Nutrition' },
+                      ].map((m) => {
+                        const active = chatMode === m.id;
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => setChatMode(m.id)}
+                            style={{
+                              height: 28,
+                              padding: '0 10px',
+                              borderRadius: 6,
+                              border: 'none',
+                              background: active ? 'var(--bg-card)' : 'transparent',
+                              color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                              fontSize: 12,
+                              fontWeight: 500,
+                              cursor: 'pointer',
+                              boxShadow: active ? 'var(--shadow-sm)' : 'none',
+                            }}
+                          >
+                            {m.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {chatMessages.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setChatMessages([
+                            {
+                              sender: 'bot',
+                              text: 'Share symptoms, nutrition questions, or attach a lab report or prescription for plain-language review.',
+                              meta: 'HealthCatch Assistant',
+                            },
+                          ]);
+                          toast('Started new chat thread');
+                        }}
+                        style={{ ...btnSecondary, height: 34, padding: '0 10px', fontSize: 12 }}
+                      >
+                        <RotateCcw size={13} strokeWidth={1.5} />
+                        <span>Clear</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -3187,7 +3209,7 @@ export default function DashboardApp({
                               </p>
                             </div>
                           </div>
-                          {post.name !== userName && (
+                          {post.name !== userName ? (
                             <button
                               type="button"
                               onClick={() => {
@@ -3209,6 +3231,28 @@ export default function DashboardApp({
                               }}
                             >
                               {post.following ? 'Following' : 'Follow'}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              aria-label="Delete post"
+                              onClick={() => {
+                                setFeedPosts((prev) => prev.filter((p) => p.id !== post.id));
+                                toast('Removed post');
+                              }}
+                              style={{
+                                width: 28,
+                                height: 28,
+                                borderRadius: 6,
+                                border: '1px solid var(--border-hairline)',
+                                background: 'transparent',
+                                color: 'var(--text-muted)',
+                                display: 'grid',
+                                placeItems: 'center',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              <Trash2 size={13} strokeWidth={1.5} />
                             </button>
                           )}
                         </div>
@@ -3258,9 +3302,17 @@ export default function DashboardApp({
                           </button>
                           <button
                             type="button"
-                            onClick={() => {
-                              navigator.clipboard?.writeText(window.location.href);
-                              toast('Link copied');
+                            onClick={async () => {
+                              if (navigator.share) {
+                                try {
+                                  await navigator.share({ title: `${post.name} on HealthCatch AI`, text: post.text, url: window.location.href });
+                                  return;
+                                } catch {
+                                  // user dismissed native share; fall back to clipboard
+                                }
+                              }
+                              navigator.clipboard?.writeText(`${post.name}: "${post.text}" — ${window.location.href}`);
+                              toast('Post link copied');
                             }}
                             style={{
                               display: 'inline-flex',
