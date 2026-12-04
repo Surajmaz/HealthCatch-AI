@@ -1,9 +1,11 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { motion } from 'framer-motion';
 import {
-  X, Video, Stethoscope, Phone, PhoneOff, VideoOff, FileText,
+  X, Video, Stethoscope, PhoneOff, VideoOff, FileText,
+  Mic, MicOff, Monitor, MonitorOff, Download, RefreshCw, Eye,
   ShoppingCart, Pill, Trash2, Plus, Minus, AlertTriangle, Upload
 } from 'lucide-react';
+import { downloadTextFile } from '../utils/storage';
 import { toast } from '../utils/toast';
 import { EMERGENCY_HOTLINES } from '../data/mockData';
 
@@ -71,17 +73,19 @@ const fieldStyle = {
 };
 
 // ── Appointment Booking Modal ────────────────────────────────────────────
-export function AppointmentBookingModal({ doctor, onClose, onConfirm }) {
+export function AppointmentBookingModal({ doctor, initialBooking, onClose, onConfirm }) {
   useEscapeKey(onClose);
-  const [date, setDate] = useState(() => new Date(Date.now() + 86400000).toISOString().split('T')[0]);
-  const [slot, setSlot] = useState('11:00 AM');
-  const [type, setType] = useState('video');
-  const [reason, setReason] = useState('');
+  const [date, setDate] = useState(
+    () => initialBooking?.date || new Date(Date.now() + 86400000).toISOString().split('T')[0]
+  );
+  const [slot, setSlot] = useState(() => initialBooking?.slot || '11:00 AM');
+  const [type, setType] = useState(() => initialBooking?.type || 'video');
+  const [reason, setReason] = useState(() => initialBooking?.reason || '');
 
   const slots = ['09:30 AM', '11:00 AM', '02:00 PM', '04:30 PM', '06:00 PM'];
 
   return (
-    <div style={modalBackdropStyle} onClick={onClose} role="dialog" aria-modal="true" aria-label="Book appointment">
+    <div style={modalBackdropStyle} onClick={onClose} role="dialog" aria-modal="true" aria-label={initialBooking ? 'Reschedule appointment' : 'Book appointment'}>
       <motion.div
         initial={{ opacity: 0, y: 8 }}
         animate={{ opacity: 1, y: 0 }}
@@ -101,7 +105,9 @@ export function AppointmentBookingModal({ doctor, onClose, onConfirm }) {
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 20 }}>
           <div>
-            <p className="mono" style={{ fontSize: 12, color: 'var(--accent)', margin: 0 }}>Appointment booking</p>
+            <p className="mono" style={{ fontSize: 12, color: 'var(--accent)', margin: 0 }}>
+              {initialBooking ? 'Reschedule appointment' : 'Appointment booking'}
+            </p>
             <h3 style={{ fontSize: 20, fontWeight: 500, marginTop: 4 }}>{doctor.name}</h3>
             <p style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 2 }}>{doctor.spec} · {doctor.fee}</p>
           </div>
@@ -119,7 +125,7 @@ export function AppointmentBookingModal({ doctor, onClose, onConfirm }) {
           <label style={{ fontSize: 13, fontWeight: 500, color: 'var(--text-secondary)', display: 'block', marginBottom: 6 }}>
             Consultation date
           </label>
-          <input type="date" value={date} onChange={(e) => setDate(e.target.value)} style={fieldStyle} />
+          <input type="date" min={new Date().toISOString().split('T')[0]} value={date} onChange={(e) => setDate(e.target.value)} style={fieldStyle} />
         </div>
 
         <div style={{ marginBottom: 16 }}>
@@ -214,7 +220,7 @@ export function AppointmentBookingModal({ doctor, onClose, onConfirm }) {
             onClick={() => onConfirm({ doctorId: doctor.id, doctorName: doctor.name, date, slot, type, reason })}
             style={{ ...primaryBtnStyle, flex: 2 }}
           >
-            Confirm booking
+            {initialBooking ? 'Save new time' : 'Confirm booking'}
           </button>
         </div>
       </motion.div>
@@ -222,17 +228,190 @@ export function AppointmentBookingModal({ doctor, onClose, onConfirm }) {
   );
 }
 
-// ── Telehealth Video Room Modal ──────────────────────────────────────────
-export function TelehealthVideoRoomModal({ doctor, onClose, onSaveSummary }) {
-  useEscapeKey(onClose);
+// ── Telehealth Video Room Modal (Live WebRTC Camera / Mic / Screen Share) ──
+export function TelehealthVideoRoomModal({ doctor, patientName, onClose, onSaveSummary }) {
+  const localVideoRef = useRef(null);
+  const screenVideoRef = useRef(null);
+  const localStreamRef = useRef(null);
+  const screenStreamRef = useRef(null);
+  const mountedRef = useRef(true);
+
   const [isMuted, setIsMuted] = useState(false);
   const [isVideoOff, setIsVideoOff] = useState(false);
+  const [hasAudioTrack, setHasAudioTrack] = useState(false);
+  const [hasVideoTrack, setHasVideoTrack] = useState(false);
+  const [isScreenSharing, setIsScreenSharing] = useState(false);
+  const [mediaStatus, setMediaStatus] = useState('Requesting camera and microphone...');
   const [callDuration, setCallDuration] = useState(0);
+  const [notesText, setNotesText] = useState(() => (
+    `Patient: ${patientName || 'Member'}\n` +
+    `Clinician: ${doctor?.name || 'Dr. Amit Patel'} (${doctor?.spec || 'Specialist'})\n` +
+    `Date: ${new Date().toISOString().split('T')[0]}\n\n` +
+    `Assessment:\nRoutine vitals and daily activity review.\n\n` +
+    `Clinical remarks:\nResting metrics and hydration cadence reviewed during consult.\n\n` +
+    `Plan:\n- Continue 2.5 to 3.0 L daily hydration\n- Maintain 30 minutes moderate aerobic activity\n- Follow up in 4 weeks or earlier if symptoms shift`
+  ));
+
+  const stopAllMedia = useCallback(() => {
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((track) => track.stop());
+      localStreamRef.current = null;
+    }
+    if (screenStreamRef.current) {
+      screenStreamRef.current.getTracks().forEach((track) => track.stop());
+      screenStreamRef.current = null;
+    }
+    if (localVideoRef.current) localVideoRef.current.srcObject = null;
+    if (screenVideoRef.current) screenVideoRef.current.srcObject = null;
+  }, []);
+
+  const connectLocalMedia = useCallback(async () => {
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((track) => track.stop());
+      localStreamRef.current = null;
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setMediaStatus('Browser camera/microphone API unavailable (requires HTTPS or supported browser)');
+      setHasVideoTrack(false);
+      setHasAudioTrack(false);
+      setIsVideoOff(true);
+      return;
+    }
+
+    let stream;
+    let fallbackReason = '';
+
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+    } catch (err) {
+      fallbackReason = err?.name || 'PermissionDenied';
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      } catch {
+        stream = null;
+      }
+    }
+
+    if (!mountedRef.current) {
+      stream?.getTracks().forEach((t) => t.stop());
+      return;
+    }
+
+    if (!stream) {
+      setHasVideoTrack(false);
+      setHasAudioTrack(false);
+      setIsVideoOff(true);
+      setIsMuted(true);
+      setMediaStatus(
+        fallbackReason === 'NotAllowedError'
+          ? 'Camera/microphone permission denied — notes & screen share active'
+          : 'No active camera/microphone detected — notes & screen share active'
+      );
+      return;
+    }
+
+    localStreamRef.current = stream;
+    const videoTracks = stream.getVideoTracks();
+    const audioTracks = stream.getAudioTracks();
+    setHasVideoTrack(videoTracks.length > 0);
+    setHasAudioTrack(audioTracks.length > 0);
+    setIsVideoOff(videoTracks.length === 0);
+    setIsMuted(audioTracks.length === 0);
+
+    if (localVideoRef.current) {
+      localVideoRef.current.srcObject = stream;
+    }
+
+    setMediaStatus(
+      videoTracks.length > 0 && audioTracks.length > 0
+        ? 'Live camera and microphone active'
+        : audioTracks.length > 0
+        ? 'Live microphone connected (camera unavailable)'
+        : 'Live camera connected'
+    );
+  }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     const timer = setInterval(() => setCallDuration((d) => d + 1), 1000);
-    return () => clearInterval(timer);
-  }, []);
+    const bootstrapTimer = setTimeout(() => {
+      void connectLocalMedia();
+    }, 0);
+    return () => {
+      mountedRef.current = false;
+      clearInterval(timer);
+      clearTimeout(bootstrapTimer);
+      stopAllMedia();
+    };
+  }, [connectLocalMedia, stopAllMedia]);
+
+  const handleCloseWithCleanup = useCallback(() => {
+    stopAllMedia();
+    onClose();
+  }, [stopAllMedia, onClose]);
+
+  useEscapeKey(handleCloseWithCleanup);
+
+  const toggleMic = () => {
+    if (!localStreamRef.current || !hasAudioTrack) {
+      toast('No microphone track available. Check browser permissions.');
+      return;
+    }
+    const nextMuted = !isMuted;
+    localStreamRef.current.getAudioTracks().forEach((track) => {
+      track.enabled = !nextMuted;
+    });
+    setIsMuted(nextMuted);
+  };
+
+  const toggleCamera = () => {
+    if (!localStreamRef.current || !hasVideoTrack) {
+      toast('No camera track available. Check browser permissions.');
+      return;
+    }
+    const nextOff = !isVideoOff;
+    localStreamRef.current.getVideoTracks().forEach((track) => {
+      track.enabled = !nextOff;
+    });
+    setIsVideoOff(nextOff);
+  };
+
+  const toggleScreenShare = async () => {
+    if (isScreenSharing) {
+      screenStreamRef.current?.getTracks().forEach((t) => t.stop());
+      screenStreamRef.current = null;
+      if (screenVideoRef.current) screenVideoRef.current.srcObject = null;
+      setIsScreenSharing(false);
+      return;
+    }
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      toast('Screen sharing is not supported in this browser');
+      return;
+    }
+    try {
+      const displayStream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+      if (!mountedRef.current) {
+        displayStream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      screenStreamRef.current = displayStream;
+      if (screenVideoRef.current) {
+        screenVideoRef.current.srcObject = displayStream;
+      }
+      setIsScreenSharing(true);
+      const [videoTrack] = displayStream.getVideoTracks();
+      if (videoTrack) {
+        videoTrack.onended = () => {
+          screenStreamRef.current = null;
+          if (screenVideoRef.current) screenVideoRef.current.srcObject = null;
+          setIsScreenSharing(false);
+        };
+      }
+    } catch {
+      toast('Screen sharing canceled');
+    }
+  };
 
   const formatTime = (s) => {
     const mins = Math.floor(s / 60);
@@ -240,18 +419,29 @@ export function TelehealthVideoRoomModal({ doctor, onClose, onSaveSummary }) {
     return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
   };
 
+  const handleDownloadTranscript = () => {
+    const filename = `Telehealth_Transcript_${(doctor?.name || 'Doctor').replace(/\s+/g, '_')}.txt`;
+    downloadTextFile(filename, `${notesText}\n\nDuration: ${formatTime(callDuration)}\n`);
+    toast('Transcript downloaded');
+  };
+
   const handleEndCall = () => {
+    stopAllMedia();
     if (onSaveSummary) {
+      const fullContent = `${notesText.trim()}\n\nSession duration: ${formatTime(callDuration)}`;
+      const kb = Math.max(1, Math.ceil(new Blob([fullContent]).size / 1024));
       onSaveSummary({
         id: `v-sum-${Date.now()}`,
         name: `Clinical_Summary_${(doctor?.name || 'Doctor').replace(/\s+/g, '_')}.txt`,
         date: new Date().toISOString().split('T')[0],
         category: 'Prescriptions',
-        size: '4 KB',
-        summary: `Telehealth visit with ${doctor?.name || 'Dr. Amit Patel'} (${formatTime(callDuration)}). Vitals reviewed; maintain 2.5-3.0 L hydration and 30 min aerobic pacing.`,
+        size: `${kb} KB`,
+        mimeType: 'text/plain',
+        content: fullContent,
+        summary: notesText.split('\n').filter(Boolean).slice(0, 4).join(' · '),
       });
     }
-    toast('Consultation completed and summary saved to Medical Vault');
+    toast('Consultation completed and saved to Medical Vault');
     onClose();
   };
 
@@ -283,7 +473,7 @@ export function TelehealthVideoRoomModal({ doctor, onClose, onSaveSummary }) {
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-          <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#4cc38a' }} />
+          <span style={{ width: 8, height: 8, borderRadius: '50%', background: hasAudioTrack || hasVideoTrack ? '#4cc38a' : '#e5a93c' }} />
           <span style={{ fontSize: 13, fontWeight: 500 }}>Telehealth room</span>
           <span className="mono" style={{ color: '#a0a8a4', fontSize: 12 }}>{formatTime(callDuration)}</span>
         </div>
@@ -296,7 +486,7 @@ export function TelehealthVideoRoomModal({ doctor, onClose, onSaveSummary }) {
         <div
           style={{
             position: 'relative',
-            minHeight: 320,
+            minHeight: 340,
             background: '#1b1f1e',
             borderRadius: 16,
             border: '1px solid rgba(238,241,239,0.08)',
@@ -305,44 +495,123 @@ export function TelehealthVideoRoomModal({ doctor, onClose, onSaveSummary }) {
             alignItems: 'center',
             justifyContent: 'center',
             padding: 24,
+            overflow: 'hidden',
           }}
         >
-          <div
+          <video
+            ref={screenVideoRef}
+            autoPlay
+            playsInline
+            muted
             style={{
-              width: 80,
-              height: 80,
-              borderRadius: '50%',
-              background: '#242928',
-              border: '1px solid rgba(238,241,239,0.12)',
-              display: 'grid',
-              placeItems: 'center',
-              marginBottom: 16,
+              display: isScreenSharing ? 'block' : 'none',
+              position: 'absolute',
+              inset: 0,
+              width: '100%',
+              height: '100%',
+              objectFit: 'contain',
+              background: '#0d100f',
             }}
-          >
-            <Stethoscope size={32} strokeWidth={1.5} color="#2dd4bf" />
-          </div>
-          <h3 style={{ fontSize: 20, fontWeight: 500, margin: 0 }}>{doctor?.name || 'Dr. Amit Patel'}</h3>
-          <p style={{ color: '#a0a8a4', fontSize: 13, marginTop: 4 }}>{doctor?.spec || 'Specialist'}</p>
-          <p className="mono" style={{ color: '#4cc38a', fontSize: 12, marginTop: 12 }}>
-            Simulated preview session — audio/video stream active
-          </p>
+          />
 
+          {!isScreenSharing && (
+            <>
+              <div
+                style={{
+                  width: 80,
+                  height: 80,
+                  borderRadius: '50%',
+                  background: '#242928',
+                  border: '1px solid rgba(238,241,239,0.12)',
+                  display: 'grid',
+                  placeItems: 'center',
+                  marginBottom: 16,
+                }}
+              >
+                <Stethoscope size={32} strokeWidth={1.5} color="#2dd4bf" />
+              </div>
+              <h3 style={{ fontSize: 20, fontWeight: 500, margin: 0 }}>{doctor?.name || 'Dr. Amit Patel'}</h3>
+              <p style={{ color: '#a0a8a4', fontSize: 13, marginTop: 4 }}>{doctor?.spec || 'Specialist'}</p>
+              <p className="mono" style={{ color: hasAudioTrack || hasVideoTrack ? '#4cc38a' : '#a0a8a4', fontSize: 12, marginTop: 12, textAlign: 'center' }}>
+                {mediaStatus}
+              </p>
+              {!hasAudioTrack && !hasVideoTrack && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMediaStatus('Connecting camera and microphone...');
+                    void connectLocalMedia();
+                  }}
+                  style={{
+                    marginTop: 12,
+                    height: 32,
+                    padding: '0 12px',
+                    borderRadius: 8,
+                    border: '1px solid rgba(238,241,239,0.16)',
+                    background: '#242928',
+                    color: '#eef1ef',
+                    fontSize: 12,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                  }}
+                >
+                  <RefreshCw size={13} strokeWidth={1.5} />
+                  <span>Retry camera / mic access</span>
+                </button>
+              )}
+            </>
+          )}
+
+          {/* Local self-view preview */}
           <div
             style={{
               position: 'absolute',
               bottom: 16,
               right: 16,
-              width: 144,
-              height: 96,
+              width: 176,
+              height: 112,
               borderRadius: 12,
               background: '#111413',
-              border: '1px solid rgba(238,241,239,0.14)',
+              border: '1px solid rgba(238,241,239,0.18)',
+              overflow: 'hidden',
               display: 'grid',
               placeItems: 'center',
             }}
           >
-            <span style={{ fontSize: 12, color: '#a0a8a4' }}>
-              {isVideoOff ? 'Camera off' : 'You (preview)'}
+            <video
+              ref={localVideoRef}
+              autoPlay
+              playsInline
+              muted
+              style={{
+                display: hasVideoTrack && !isVideoOff ? 'block' : 'none',
+                width: '100%',
+                height: '100%',
+                objectFit: 'cover',
+                transform: 'scaleX(-1)',
+              }}
+            />
+            {(!hasVideoTrack || isVideoOff) && (
+              <span style={{ fontSize: 12, color: '#a0a8a4', padding: '0 8px', textAlign: 'center' }}>
+                {isVideoOff ? 'Camera off' : 'No camera feed'}
+              </span>
+            )}
+            <span
+              className="mono"
+              style={{
+                position: 'absolute',
+                left: 8,
+                bottom: 6,
+                fontSize: 10,
+                padding: '2px 6px',
+                borderRadius: 4,
+                background: 'rgba(17,20,19,0.75)',
+                color: '#eef1ef',
+              }}
+            >
+              {patientName || 'You'} {isMuted ? '· muted' : ''}
             </span>
           </div>
         </div>
@@ -355,42 +624,55 @@ export function TelehealthVideoRoomModal({ doctor, onClose, onSaveSummary }) {
             border: '1px solid rgba(238,241,239,0.08)',
             display: 'flex',
             flexDirection: 'column',
-            gap: 16,
+            gap: 12,
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <FileText size={16} strokeWidth={1.5} color="#a0a8a4" />
-            <h4 style={{ fontSize: 15, fontWeight: 500, margin: 0 }}>Consultation notes</h4>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <FileText size={16} strokeWidth={1.5} color="#a0a8a4" />
+              <h4 style={{ fontSize: 15, fontWeight: 500, margin: 0 }}>Consultation notes</h4>
+            </div>
+            <button
+              type="button"
+              onClick={handleDownloadTranscript}
+              style={{
+                height: 30,
+                padding: '0 10px',
+                borderRadius: 6,
+                border: '1px solid rgba(238,241,239,0.14)',
+                background: '#242928',
+                color: '#eef1ef',
+                fontSize: 12,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+              }}
+            >
+              <Download size={13} strokeWidth={1.5} />
+              <span>Export</span>
+            </button>
           </div>
-          <div
+          <textarea
+            value={notesText}
+            onChange={(e) => setNotesText(e.target.value)}
+            aria-label="Editable consultation notes"
             style={{
               flex: 1,
+              minHeight: 240,
               background: '#151817',
               borderRadius: 12,
-              padding: 16,
+              padding: 14,
               fontSize: 13,
               lineHeight: 1.6,
-              color: '#a0a8a4',
-              border: '1px solid rgba(238,241,239,0.06)',
+              color: '#eef1ef',
+              border: '1px solid rgba(238,241,239,0.12)',
+              resize: 'vertical',
+              fontFamily: 'inherit',
             }}
-          >
-            <p style={{ margin: '0 0 12px' }}>
-              <strong style={{ color: '#eef1ef', fontWeight: 500 }}>Assessment:</strong> Routine vitals and daily activity review.
-            </p>
-            <p style={{ margin: '0 0 12px' }}>
-              <strong style={{ color: '#eef1ef', fontWeight: 500 }}>Remarks:</strong> Resting blood pressure within normal limits (118/76 mmHg). Step cadence and hydration targets steady.
-            </p>
-            <p style={{ margin: '0 0 8px' }}>
-              <strong style={{ color: '#eef1ef', fontWeight: 500 }}>Plan:</strong>
-            </p>
-            <ul style={{ paddingLeft: 18, margin: 0 }}>
-              <li>Continue 2.5 to 3.0 L daily hydration</li>
-              <li>Maintain 30 minutes of moderate aerobic walking</li>
-              <li>Follow up in 4 weeks or earlier if symptoms shift</li>
-            </ul>
-          </div>
+          />
           <p style={{ fontSize: 12, color: '#76807c', margin: 0 }}>
-            Ending this session saves a consultation summary to your Medical Vault.
+            Edit these notes live. Ending the session saves the full clinical note to your Medical Vault.
           </p>
         </div>
       </div>
@@ -410,7 +692,8 @@ export function TelehealthVideoRoomModal({ doctor, onClose, onSaveSummary }) {
       >
         <button
           type="button"
-          onClick={() => setIsMuted(!isMuted)}
+          onClick={toggleMic}
+          title={isMuted ? 'Unmute microphone' : 'Mute microphone'}
           aria-label={isMuted ? 'Unmute microphone' : 'Mute microphone'}
           style={{
             width: 44,
@@ -424,11 +707,12 @@ export function TelehealthVideoRoomModal({ doctor, onClose, onSaveSummary }) {
             placeItems: 'center',
           }}
         >
-          {isMuted ? <PhoneOff size={18} strokeWidth={1.5} /> : <Phone size={18} strokeWidth={1.5} />}
+          {isMuted ? <MicOff size={18} strokeWidth={1.5} /> : <Mic size={18} strokeWidth={1.5} />}
         </button>
         <button
           type="button"
-          onClick={() => setIsVideoOff(!isVideoOff)}
+          onClick={toggleCamera}
+          title={isVideoOff ? 'Turn camera on' : 'Turn camera off'}
           aria-label={isVideoOff ? 'Enable camera' : 'Disable camera'}
           style={{
             width: 44,
@@ -446,6 +730,25 @@ export function TelehealthVideoRoomModal({ doctor, onClose, onSaveSummary }) {
         </button>
         <button
           type="button"
+          onClick={toggleScreenShare}
+          title={isScreenSharing ? 'Stop sharing screen' : 'Share screen'}
+          aria-label={isScreenSharing ? 'Stop sharing screen' : 'Share screen'}
+          style={{
+            width: 44,
+            height: 44,
+            borderRadius: 8,
+            border: '1px solid rgba(238,241,239,0.14)',
+            background: isScreenSharing ? '#0f766e' : '#242928',
+            color: '#eef1ef',
+            cursor: 'pointer',
+            display: 'grid',
+            placeItems: 'center',
+          }}
+        >
+          {isScreenSharing ? <MonitorOff size={18} strokeWidth={1.5} /> : <Monitor size={18} strokeWidth={1.5} />}
+        </button>
+        <button
+          type="button"
           onClick={handleEndCall}
           style={{
             padding: '0 20px',
@@ -457,9 +760,13 @@ export function TelehealthVideoRoomModal({ doctor, onClose, onSaveSummary }) {
             fontWeight: 500,
             fontSize: 13,
             cursor: 'pointer',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 8,
           }}
         >
-          End consultation
+          <PhoneOff size={16} strokeWidth={1.5} />
+          <span>End & save notes</span>
         </button>
       </div>
     </div>
@@ -833,13 +1140,16 @@ export function AddMedicationModal({ onClose, onAdd }) {
   );
 }
 
-// ── Add Vault Document Modal (Supports real file selection) ──────────────
+// ── Add Vault Document Modal (Supports real file capture & local persistence) ──
 export function AddDocumentModal({ onClose, onAdd }) {
   useEscapeKey(onClose);
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState('Lab Reports');
   const [sizeLabel, setSizeLabel] = useState('420 KB');
   const [summary, setSummary] = useState('');
+  const [mimeType, setMimeType] = useState('text/plain');
+  const [fileDataUrl, setFileDataUrl] = useState('');
+  const [fileTextContent, setFileTextContent] = useState('');
 
   const handleFilePick = (e) => {
     const picked = e.target.files?.[0];
@@ -847,18 +1157,49 @@ export function AddDocumentModal({ onClose, onAdd }) {
     if (!title.trim()) setTitle(picked.name);
     const kb = Math.max(1, Math.round(picked.size / 1024));
     setSizeLabel(kb >= 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${kb} KB`);
+    setMimeType(picked.type || 'application/octet-stream');
+
+    if (picked.size <= 1572864) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          setFileDataUrl(reader.result);
+        }
+      };
+      reader.readAsDataURL(picked);
+
+      if (picked.type.startsWith('text/') || picked.name.endsWith('.txt') || picked.name.endsWith('.csv')) {
+        const textReader = new FileReader();
+        textReader.onload = () => {
+          if (typeof textReader.result === 'string') {
+            setFileTextContent(textReader.result.slice(0, 50000));
+          }
+        };
+        textReader.readAsText(picked);
+      } else {
+        setFileTextContent('');
+      }
+    } else {
+      setFileDataUrl('');
+      setFileTextContent('');
+      toast('File metadata stored (files over 1.5 MB exceed browser vault limit)');
+    }
   };
 
   const handleSubmit = (e) => {
     e.preventDefault();
     if (!title.trim()) return;
+    const noteSummary = summary.trim() || `Logged under ${category} in browser record vault.`;
     onAdd({
       id: `v-${Date.now()}`,
       name: title.trim(),
       date: new Date().toISOString().split('T')[0],
       category,
       size: sizeLabel,
-      summary: summary.trim() || `Logged under ${category} in browser record vault.`,
+      mimeType,
+      fileDataUrl: fileDataUrl || undefined,
+      content: fileTextContent || noteSummary,
+      summary: noteSummary,
     });
     onClose();
   };
@@ -972,19 +1313,122 @@ export function AddDocumentModal({ onClose, onAdd }) {
   );
 }
 
+// ── Document Preview Modal ───────────────────────────────────────────────
+export function DocumentPreviewModal({ doc, onClose, onDownload }) {
+  useEscapeKey(onClose);
+  if (!doc) return null;
+
+  const isImage = Boolean(doc.fileDataUrl && doc.mimeType?.startsWith('image/'));
+  const isPdf = Boolean(doc.fileDataUrl && doc.mimeType === 'application/pdf');
+
+  return (
+    <div style={modalBackdropStyle} onClick={onClose} role="dialog" aria-modal="true" aria-label="Document preview">
+      <motion.div
+        initial={{ opacity: 0, y: 8 }}
+        animate={{ opacity: 1, y: 0 }}
+        exit={{ opacity: 0, y: 6 }}
+        transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          width: '100%',
+          maxWidth: 640,
+          maxHeight: '86vh',
+          display: 'flex',
+          flexDirection: 'column',
+          background: 'var(--bg-card)',
+          borderRadius: 16,
+          padding: 24,
+          border: '1px solid var(--border-strong)',
+          boxShadow: 'var(--shadow-float)',
+          color: 'var(--text-primary)',
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 16, gap: 12 }}>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--accent)', marginBottom: 4 }}>
+              <Eye size={14} strokeWidth={1.5} />
+              <span className="mono" style={{ fontSize: 12 }}>{doc.category} · {doc.size}</span>
+            </div>
+            <h3 style={{ fontSize: 18, fontWeight: 500, margin: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {doc.name}
+            </h3>
+            <p className="mono" style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>{doc.date}</p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close preview"
+            style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: 4 }}
+          >
+            <X size={18} strokeWidth={1.5} />
+          </button>
+        </div>
+
+        <div
+          style={{
+            flex: 1,
+            minHeight: 220,
+            overflowY: 'auto',
+            borderRadius: 12,
+            border: '1px solid var(--border-hairline)',
+            background: 'var(--bg-page)',
+            padding: 16,
+            marginBottom: 16,
+          }}
+        >
+          {isImage ? (
+            <img
+              src={doc.fileDataUrl}
+              alt={doc.name}
+              style={{ maxWidth: '100%', maxHeight: 420, display: 'block', margin: '0 auto', borderRadius: 8 }}
+            />
+          ) : isPdf ? (
+            <iframe
+              src={doc.fileDataUrl}
+              title={doc.name}
+              style={{ width: '100%', height: 420, border: 'none', borderRadius: 8 }}
+            />
+          ) : (
+            <pre
+              style={{
+                margin: 0,
+                whiteSpace: 'pre-wrap',
+                wordBreak: 'break-word',
+                fontFamily: 'inherit',
+                fontSize: 13,
+                lineHeight: 1.65,
+                color: 'var(--text-primary)',
+              }}
+            >
+              {doc.content || doc.summary || 'No clinical summary attached.'}
+            </pre>
+          )}
+        </div>
+
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+          <button type="button" onClick={onClose} style={secondaryBtnStyle}>
+            Close
+          </button>
+          <button type="button" onClick={() => onDownload(doc)} style={primaryBtnStyle}>
+            <Download size={15} strokeWidth={1.5} />
+            <span>Download</span>
+          </button>
+        </div>
+      </motion.div>
+    </div>
+  );
+}
+
 // ── Comments Drawer ──────────────────────────────────────────────────────
-export function CommentsDrawer({ post, onClose, onAddComment }) {
+export function CommentsDrawer({ post, comments, onClose, onAddComment }) {
   useEscapeKey(onClose);
   const [commentText, setCommentText] = useState('');
-  const [commentsList, setCommentsList] = useState([
-    { id: 1, user: 'Dr. Sneha Roy', text: 'Steady consistency matters most. Keep tracking your recovery.', time: '10m ago' },
-    { id: 2, user: 'Alex Morgan', text: 'Hydrating before morning walks made a clear difference for me too.', time: '5m ago' },
-  ]);
+  const commentsList = comments || [];
 
   const submitComment = () => {
-    if (!commentText.trim()) return;
-    setCommentsList((prev) => [...prev, { id: Date.now(), user: 'You', text: commentText.trim(), time: 'Just now' }]);
-    if (onAddComment) onAddComment();
+    const clean = commentText.trim();
+    if (!clean) return;
+    if (onAddComment) onAddComment(clean);
     setCommentText('');
   };
 

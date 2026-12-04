@@ -2,7 +2,13 @@ import os
 import time
 import base64
 import asyncio
+import hashlib
+import hmac
+import json
 import mimetypes
+import secrets
+import smtplib
+from email.message import EmailMessage
 from typing import Optional
 from collections import defaultdict
 from fastapi import FastAPI, UploadFile, File, Form, Request, HTTPException, status
@@ -22,6 +28,18 @@ load_dotenv(dotenv_path=os.path.join(ROOT_DIR, ".env"), override=False)
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip().strip('"').strip("'")
 GEMINI_MODEL_OVERRIDE = os.getenv("GEMINI_MODEL", "").strip().strip('"').strip("'")
+
+OTP_SECRET = (
+    os.getenv("OTP_SECRET", "").strip()
+    or (hashlib.sha256(f"hc-otp:{GEMINI_API_KEY}".encode()).hexdigest() if GEMINI_API_KEY else secrets.token_hex(32))
+)
+RESEND_API_KEY = os.getenv("RESEND_API_KEY", "").strip().strip('"').strip("'")
+RESEND_FROM = os.getenv("RESEND_FROM", "HealthCatch AI <onboarding@resend.dev>").strip()
+SMTP_HOST = os.getenv("SMTP_HOST", "").strip()
+SMTP_PORT = int(os.getenv("SMTP_PORT", "587").strip() or "587")
+SMTP_USER = os.getenv("SMTP_USER", "").strip()
+SMTP_PASS = os.getenv("SMTP_PASS", "").strip()
+SMTP_FROM = os.getenv("SMTP_FROM", SMTP_USER or "no-reply@healthcatch.ai").strip()
 
 DEFAULT_ORIGINS = [
     "http://localhost:5173",
@@ -218,6 +236,7 @@ async def health_check():
         "environment": "vercel" if os.getenv("VERCEL") else "local",
         "uptime_seconds": uptime_seconds,
         "api_key_configured": bool(GEMINI_API_KEY),
+        "otp_email_configured": bool(RESEND_API_KEY or (SMTP_HOST and SMTP_USER and SMTP_PASS)),
         "primary_model": MODELS_TO_TRY[0] if GEMINI_API_KEY else "offline-clinical-advisor",
         "models_available": [*MODELS_TO_TRY, "offline-clinical-advisor"],
         "rate_limiter_active": True,
@@ -520,3 +539,165 @@ async def chat_with_agent(
             "notice": "Temporary server issue; built-in clinical guidance served.",
             "error_detail": str(exc),
         }
+
+
+# ── Stateless 6-Digit Email OTP Verification ─────────────────────────────
+OTP_TTL_SECONDS = 600
+
+
+def _sign_otp_payload(payload_dict: dict) -> str:
+    raw = json.dumps(payload_dict, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    b64 = base64.urlsafe_b64encode(raw).decode("utf-8").rstrip("=")
+    sig = hmac.new(OTP_SECRET.encode("utf-8"), b64.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{b64}.{sig}"
+
+
+def _verify_otp_token_signature(token: str) -> Optional[dict]:
+    if not token or "." not in token:
+        return None
+    b64, sig = token.split(".", 1)
+    expected_sig = hmac.new(OTP_SECRET.encode("utf-8"), b64.encode("utf-8"), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig, expected_sig):
+        return None
+    padded = b64 + "=" * (-len(b64) % 4)
+    try:
+        return json.loads(base64.urlsafe_b64decode(padded.encode("utf-8")).decode("utf-8"))
+    except Exception:
+        return None
+
+
+def _hash_otp_code(email_norm: str, uid: str, nonce: str, otp: str) -> str:
+    msg = f"{email_norm}:{uid}:{nonce}:{otp}".encode("utf-8")
+    return hmac.new(OTP_SECRET.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+
+
+def _deliver_otp_email(to_email: str, full_name: str, otp_code: str) -> str:
+    greeting_name = full_name.strip() or "Member"
+    subject = f"{otp_code} is your HealthCatch AI verification code"
+    text_body = (
+        f"Hello {greeting_name},\n\n"
+        f"Your 6-digit HealthCatch AI verification code is: {otp_code}\n\n"
+        "This code expires in 10 minutes. If you did not request this, you can ignore this email.\n"
+    )
+    html_body = (
+        f"<div style='font-family:sans-serif;max-width:480px;padding:24px'>"
+        f"<h2 style='margin:0 0 12px;color:#0f766e'>HealthCatch AI Verification</h2>"
+        f"<p>Hello {greeting_name},</p>"
+        f"<p>Enter the 6-digit code below to verify your email address and unlock your dashboard:</p>"
+        f"<div style='font-size:28px;font-weight:600;letter-spacing:6px;padding:16px 20px;"
+        f"background:#f0f1eb;border-radius:8px;text-align:center;margin:16px 0'>{otp_code}</div>"
+        f"<p style='color:#4d5752;font-size:13px'>This code expires in 10 minutes.</p></div>"
+    )
+
+    if RESEND_API_KEY:
+        resp = requests.post(
+            "https://api.resend.com/emails",
+            headers={
+                "Authorization": f"Bearer {RESEND_API_KEY}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "from": RESEND_FROM,
+                "to": [to_email],
+                "subject": subject,
+                "text": text_body,
+                "html": html_body,
+            },
+            timeout=10,
+        )
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Resend delivery failed ({resp.status_code}): {resp.text[:200]}")
+        return "resend"
+
+    if SMTP_HOST and SMTP_USER and SMTP_PASS:
+        msg = EmailMessage()
+        msg["Subject"] = subject
+        msg["From"] = SMTP_FROM
+        msg["To"] = to_email
+        msg.set_content(text_body)
+        msg.add_alternative(html_body, subtype="html")
+        if SMTP_PORT == 465:
+            with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=10) as server:
+                server.login(SMTP_USER, SMTP_PASS)
+                server.send_message(msg)
+        else:
+            with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=10) as server:
+                server.starttls()
+                server.login(SMTP_USER, SMTP_PASS)
+                server.send_message(msg)
+        return "smtp"
+
+    raise HTTPException(
+        status_code=503,
+        detail="Email OTP delivery is not configured on the server. Set RESEND_API_KEY or SMTP_HOST/SMTP_USER/SMTP_PASS.",
+    )
+
+
+@app.post("/api/auth/send-otp")
+@app.post("/auth/send-otp")
+async def send_email_otp(
+    email: str = Form(...),
+    uid: str = Form(...),
+    full_name: str = Form(""),
+):
+    """Generates a signed 6-digit OTP challenge and emails it via Resend or SMTP."""
+    email_norm = email.strip().lower()
+    clean_uid = uid.strip()
+    if not email_norm or "@" not in email_norm or not clean_uid:
+        raise HTTPException(status_code=400, detail="Valid email and user ID are required.")
+
+    otp_code = f"{secrets.randbelow(900000) + 100000}"
+    nonce = secrets.token_hex(12)
+    expires_at = int(time.time()) + OTP_TTL_SECONDS
+
+    try:
+        provider_used = await asyncio.to_thread(_deliver_otp_email, email_norm, full_name, otp_code)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Could not deliver OTP email: {exc}")
+
+    challenge_token = _sign_otp_payload({
+        "email": email_norm,
+        "uid": clean_uid,
+        "nonce": nonce,
+        "exp": expires_at,
+        "hash": _hash_otp_code(email_norm, clean_uid, nonce, otp_code),
+    })
+
+    return {
+        "sent": True,
+        "provider": provider_used,
+        "challenge_token": challenge_token,
+        "expires_in_seconds": OTP_TTL_SECONDS,
+    }
+
+
+@app.post("/api/auth/verify-otp")
+@app.post("/auth/verify-otp")
+async def verify_email_otp(
+    email: str = Form(...),
+    uid: str = Form(...),
+    otp: str = Form(...),
+    challenge_token: str = Form(...),
+):
+    """Verifies a 6-digit OTP code against the HMAC-signed challenge token."""
+    email_norm = email.strip().lower()
+    clean_uid = uid.strip()
+    clean_otp = otp.strip()
+
+    payload = _verify_otp_token_signature(challenge_token.strip())
+    if not payload:
+        raise HTTPException(status_code=400, detail="Invalid verification challenge. Request a new OTP.")
+
+    if int(time.time()) > int(payload.get("exp", 0)):
+        raise HTTPException(status_code=400, detail="Verification code expired. Request a new OTP.")
+
+    if payload.get("email") != email_norm or payload.get("uid") != clean_uid:
+        raise HTTPException(status_code=400, detail="Verification token does not match this account.")
+
+    expected_hash = _hash_otp_code(email_norm, clean_uid, payload.get("nonce", ""), clean_otp)
+    if not hmac.compare_digest(expected_hash, payload.get("hash", "")):
+        raise HTTPException(status_code=400, detail="Incorrect 6-digit verification code.")
+
+    return {"verified": True, "email": email_norm, "uid": clean_uid}

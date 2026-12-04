@@ -11,8 +11,8 @@ Personal health tracking, clinical triage, and multimodal Gemini guidance built 
 - **Clinical Tools** — symptom urgency triage (`/api/symptom-triage`) with red-flag screening and BMR/TDEE/BMI/heart-rate zone calculator (`/api/health-metrics`).
 - **Digital Health Passport** — portable biometric summary card with blood group, known allergies, deterministic emergency QR matrix, text export, and print layout.
 - **Habit Coach & Challenges** — 4-7-8 breathing pacer, Web Audio ambient focus/sleep soundscapes, and goal-synced challenges.
-- **Specialists, Medical Vault & Community** — doctor directory, appointment scheduling, simulated telehealth preview room, local medical document vault, health circle feed, groups, careers, blood donors, and marketplace cart.
-- **Firebase & Guest Demo** — supports Firebase Email/Password (with password reset), Google sign-in, and instant guest demo mode when Firebase is not configured.
+- **Specialists, Live Telehealth & Medical Vault** — doctor directory, appointment scheduling/rescheduling, live browser WebRTC video/mic/screen-share consultation room with editable clinical notes, real file upload/preview/download in Medical Vault, health circle feed & comments, groups, careers, blood donors, Direct Messages, and marketplace cart.
+- **Verified Auth & Guest Demo** — supports Firebase Email/Password with mandatory 6-digit email OTP verification (`/api/auth/send-otp`, `/api/auth/verify-otp`), Google sign-in with mandatory email-link verification, strict dashboard access gating for unverified members, and instant guest demo mode.
 
 ---
 
@@ -21,7 +21,7 @@ Personal health tracking, clinical triage, and multimodal Gemini guidance built 
 ```text
 HealthCatch-AI/
 ├── backend/                     # Vercel Service: backend (FastAPI)
-│   ├── main.py                  # FastAPI app (/api/health, /api/chat, /api/symptom-triage, /api/health-metrics)
+│   ├── main.py                  # FastAPI app (/api/health, /api/chat, /api/symptom-triage, /api/health-metrics, /api/auth/*-otp)
 │   └── requirements.txt
 ├── frontend/                    # Vercel Service: frontend (Vite + React)
 │   ├── public/favicon.svg
@@ -65,6 +65,9 @@ Because the React SPA runs in the browser and calls `/api/*` directly on the sam
    - **Backend (`Type: Secret`)**
      - `GEMINI_API_KEY` — Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey)
      - `GEMINI_MODEL` — optional override (defaults to `gemini-3.5-flash-lite`)
+     - `RESEND_API_KEY` (recommended) & optional `RESEND_FROM` — sends 6-digit email OTP codes on signup/sign-in verification
+     - `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` — alternative SMTP email transport if not using Resend
+     - `OTP_SECRET` — optional HMAC signing secret for stateless OTP verification across Vercel serverless instances
    - **Frontend (`Type: Config` — required by Vercel for `VITE_*` prefixes)**
      - `VITE_FIREBASE_API_KEY`
      - `VITE_FIREBASE_AUTH_DOMAIN`
@@ -77,7 +80,10 @@ Because the React SPA runs in the browser and calls `/api/*` directly on the sam
 4. Deploy and verify:
    - `<your-app>.vercel.app/` serves the Vite frontend.
    - `<your-app>.vercel.app/api/health` returns `{"status":"healthy","api_key_configured":true,...}`.
-5. If using Firebase Authentication, add `<your-app>.vercel.app` under **Firebase Console → Authentication → Settings → Authorized domains**.
+5. If using Firebase Authentication:
+   - Add `<your-app>.vercel.app` under **Firebase Console → Authentication → Settings → Authorized domains**.
+   - Enable **Email/Password** AND toggle **Email link (passwordless sign-in)** on under **Authentication → Sign-in method → Email/Password** so Google Sign-In verification links work.
+   - Enable **Google** under **Authentication → Sign-in method**.
 
 ---
 

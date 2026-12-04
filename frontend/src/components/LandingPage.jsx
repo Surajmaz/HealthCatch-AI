@@ -1,15 +1,15 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import {
-  Sun, Moon, Menu, X, Mail, Lock, User, Calendar,
-  CheckCircle, ArrowRight, Activity, ShieldCheck, MessageSquare,
-  Stethoscope, HeartPulse, Pill, FileText
+  Sun, Moon, Menu, X, Mail, Lock, User, Calendar, Phone,
+  KeyRound, LogOut, RefreshCw, CheckCircle, ArrowRight,
+  Activity, ShieldCheck, MessageSquare, Stethoscope, HeartPulse, Pill, FileText
 } from 'lucide-react';
 import {
   signInWithPopup,
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
-  sendEmailVerification,
+  sendSignInLinkToEmail,
   sendPasswordResetEmail,
   updateProfile,
 } from 'firebase/auth';
@@ -17,25 +17,149 @@ import { auth, provider } from '../firebase';
 import heroDarkUrl from '../assets/hero-dark.webp';
 import heroLightUrl from '../assets/hero-light.webp';
 import { BrandMark, Card, GoogleIcon, InputField, SectionHeader } from './ui';
+import { apiUrl } from '../utils/api';
+import {
+  writePendingSignup,
+  clearPendingSignup,
+  saveUserProfile,
+  readStoredSignupProfile,
+  readVerificationState,
+  saveVerificationState,
+  writePendingEmailLink,
+  calculateAgeFromDob,
+} from '../utils/storage';
 import { toast } from '../utils/toast';
 
-export default function LandingPage({ onLogin, onGuestLogin, isDarkMode, setIsDarkMode }) {
-  const [authView, setAuthView] = useState('login'); // 'login' | 'signup' | 'reset'
+function readCachedOtpToken(uid) {
+  if (!uid) return '';
+  try {
+    const cached = sessionStorage.getItem(`hc_otp_challenge_${uid}`);
+    if (cached) {
+      const parsed = JSON.parse(cached);
+      if (parsed?.token && parsed.expiresAt > Date.now()) {
+        return parsed.token;
+      }
+    }
+  } catch {
+    // ignore sessionStorage error
+  }
+  return '';
+}
+
+export default function LandingPage({
+  onLogin,
+  onGuestLogin,
+  isDarkMode,
+  setIsDarkMode,
+  pendingVerification,
+  emailLinkNeedsEmail,
+  emailLinkError,
+  onConfirmEmailLinkEmail,
+  onCancelVerification,
+}) {
+  const [authView, setAuthView] = useState('login'); // 'login' | 'signup' | 'reset' | 'verify-otp' | 'verify-google-link' | 'confirm-email-link'
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [fullName, setFullName] = useState('');
   const [dob, setDob] = useState('');
+  const [phone, setPhone] = useState('');
   const [gender, setGender] = useState('unspecified');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [otpChallengeToken, setOtpChallengeToken] = useState('');
+  const [otpTarget, setOtpTarget] = useState(null);
+  const [googleVerifyTarget, setGoogleVerifyTarget] = useState(null);
+  const [googleLinkSent, setGoogleLinkSent] = useState(false);
+  const [emailLinkConfirmInput, setEmailLinkConfirmInput] = useState('');
   const [authError, setAuthError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
   const [isAuthLoading, setIsAuthLoading] = useState(false);
 
+  const activeAuthView = emailLinkNeedsEmail
+    ? 'confirm-email-link'
+    : pendingVerification
+    ? pendingVerification.mode === 'google_link'
+      ? 'verify-google-link'
+      : 'verify-otp'
+    : authView;
+
+  const activeOtpChallengeToken = otpChallengeToken || readCachedOtpToken(pendingVerification?.uid);
+  const visibleAuthError = authError || emailLinkError;
+
+  useEffect(() => {
+    if (emailLinkNeedsEmail || pendingVerification) {
+      document.getElementById('auth-section')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [emailLinkNeedsEmail, pendingVerification]);
+
   const scrollTo = (id) => {
     setMobileMenuOpen(false);
     document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' });
+  };
+
+  const requestOtpForMember = async (target) => {
+    setOtpTarget(target);
+    setAuthView('verify-otp');
+    setOtpCode('');
+
+    const form = new FormData();
+    form.append('email', target.email);
+    form.append('uid', target.uid);
+    form.append('full_name', target.displayName || '');
+
+    const response = await fetch(apiUrl('/api/auth/send-otp'), {
+      method: 'POST',
+      body: form,
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(data.detail || 'Could not send 6-digit verification code.');
+    }
+
+    setOtpChallengeToken(data.challenge_token);
+    try {
+      sessionStorage.setItem(
+        `hc_otp_challenge_${target.uid}`,
+        JSON.stringify({
+          token: data.challenge_token,
+          expiresAt: Date.now() + (data.expires_in_seconds || 600) * 1000,
+        })
+      );
+    } catch {
+      // ignore sessionStorage errors
+    }
+    setSuccessMsg(`Sent a 6-digit verification code to ${target.email}.`);
+  };
+
+  const sendGoogleVerificationLink = async (target) => {
+    if (!auth) return;
+    writePendingEmailLink({
+      email: target.email,
+      uid: target.uid,
+      fullName: target.displayName,
+      photoURL: target.photoURL,
+    });
+
+    const actionCodeSettings = {
+      url: `${window.location.origin}/?verifyEmailLink=1&uid=${encodeURIComponent(target.uid)}`,
+      handleCodeInApp: true,
+    };
+
+    try {
+      await sendSignInLinkToEmail(auth, target.email, actionCodeSettings);
+      setGoogleLinkSent(true);
+      setSuccessMsg(`Verification link sent to ${target.email}. Click it in your inbox to unlock the dashboard.`);
+    } catch (err) {
+      if (err?.code === 'auth/operation-not-allowed') {
+        throw new Error(
+          'Firebase Email Link sign-in is disabled. Enable "Email link (passwordless sign-in)" under Authentication -> Sign-in method -> Email/Password in Firebase Console.',
+          { cause: err }
+        );
+      }
+      throw new Error(err?.message?.replace('Firebase: ', '') || 'Could not send Google verification link.', { cause: err });
+    }
   };
 
   const handleGoogleLogin = async () => {
@@ -47,20 +171,155 @@ export default function LandingPage({ onLogin, onGuestLogin, isDarkMode, setIsDa
         onGuestLogin();
         return;
       }
+      setIsAuthLoading(true);
       const cred = await signInWithPopup(auth, provider);
-      onLogin({
-        uid: cred.user.uid,
-        displayName: cred.user.displayName,
-        email: cred.user.email,
-        photoURL: cred.user.photoURL,
+      const existingProfile = readStoredSignupProfile(cred.user.uid);
+      saveUserProfile(cred.user.uid, {
+        fullName: existingProfile?.fullName || cred.user.displayName || '',
+        email: cred.user.email || '',
+        photoURL: cred.user.photoURL || '',
       });
+
+      const verifiedState = readVerificationState(cred.user.uid);
+      if (verifiedState?.verified === true) {
+        onLogin({
+          uid: cred.user.uid,
+          displayName: existingProfile?.fullName || cred.user.displayName,
+          email: cred.user.email,
+          photoURL: cred.user.photoURL,
+          dob: existingProfile?.dob || '',
+          age: existingProfile?.age ?? null,
+          phone: existingProfile?.phone || '',
+          gender: existingProfile?.gender || 'unspecified',
+        });
+        return;
+      }
+
+      const target = {
+        uid: cred.user.uid,
+        email: cred.user.email,
+        displayName: existingProfile?.fullName || cred.user.displayName || '',
+        photoURL: cred.user.photoURL || '',
+      };
+      setGoogleVerifyTarget(target);
+      setGoogleLinkSent(false);
+      setAuthView('verify-google-link');
+      await sendGoogleVerificationLink(target);
     } catch (error) {
       if (error.code === 'auth/popup-closed-by-user' || error.code === 'auth/cancelled-popup-request') return;
       if (error.code === 'auth/popup-blocked') {
         setAuthError('Browser blocked the sign-in popup. Allow popups or open the guest demo.');
         return;
       }
-      setAuthError(error.message?.replace('Firebase: ', '') || 'Google sign-in failed. You can still use the guest demo.');
+      setAuthError(error.message?.replace('Firebase: ', '') || 'Google verification failed. Please retry.');
+    } finally {
+      setIsAuthLoading(false);
+    }
+  };
+
+  const handleVerifyOtpSubmit = async (e) => {
+    e.preventDefault();
+    const target = otpTarget || pendingVerification;
+    if (!target?.uid || !target?.email) return;
+    if (!activeOtpChallengeToken) {
+      setAuthError('No active verification challenge. Click "Resend OTP" or "Send 6-digit OTP" first.');
+      return;
+    }
+    if (!/^\d{6}$/.test(otpCode.trim())) {
+      setAuthError('Enter the 6-digit numeric code sent to your email.');
+      return;
+    }
+
+    setAuthError('');
+    setSuccessMsg('');
+    setIsAuthLoading(true);
+    try {
+      const form = new FormData();
+      form.append('email', target.email);
+      form.append('uid', target.uid);
+      form.append('otp', otpCode.trim());
+      form.append('challenge_token', activeOtpChallengeToken);
+
+      const response = await fetch(apiUrl('/api/auth/verify-otp'), {
+        method: 'POST',
+        body: form,
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.verified) {
+        throw new Error(data.detail || 'OTP verification failed.');
+      }
+
+      saveVerificationState(target.uid, {
+        verified: true,
+        method: 'email_otp',
+        email: target.email,
+        verifiedAt: Date.now(),
+      });
+      try {
+        sessionStorage.removeItem(`hc_otp_challenge_${target.uid}`);
+      } catch {
+        // ignore sessionStorage error
+      }
+
+      const stored = readStoredSignupProfile(target.uid);
+      toast('Email verified');
+      onLogin({
+        uid: target.uid,
+        displayName: stored?.fullName || target.displayName,
+        email: target.email,
+        dob: stored?.dob || target.dob || '',
+        age: stored?.age ?? target.age ?? calculateAgeFromDob(stored?.dob || target.dob),
+        phone: stored?.phone || target.phone || '',
+        gender: stored?.gender || target.gender || 'unspecified',
+      });
+    } catch (err) {
+      setAuthError(err.message || 'Verification failed.');
+    } finally {
+      setIsAuthLoading(false);
+    }
+  };
+
+  const handleResendOtp = async () => {
+    const target = otpTarget || pendingVerification;
+    if (!target?.uid || !target?.email) return;
+    setAuthError('');
+    setSuccessMsg('');
+    setIsAuthLoading(true);
+    try {
+      await requestOtpForMember(target);
+    } catch (err) {
+      setAuthError(err.message || 'Failed to resend OTP.');
+    } finally {
+      setIsAuthLoading(false);
+    }
+  };
+
+  const handleResendGoogleLink = async () => {
+    const target = googleVerifyTarget || pendingVerification;
+    if (!target?.uid || !target?.email) return;
+    setAuthError('');
+    setSuccessMsg('');
+    setIsAuthLoading(true);
+    try {
+      await sendGoogleVerificationLink(target);
+    } catch (err) {
+      setAuthError(err.message || 'Failed to send verification link.');
+    } finally {
+      setIsAuthLoading(false);
+    }
+  };
+
+  const handleResetVerificationAccount = async () => {
+    setAuthError('');
+    setSuccessMsg('');
+    setOtpCode('');
+    setOtpChallengeToken('');
+    setOtpTarget(null);
+    setGoogleVerifyTarget(null);
+    setGoogleLinkSent(false);
+    setAuthView('login');
+    if (onCancelVerification) {
+      await onCancelVerification();
     }
   };
 
@@ -87,47 +346,83 @@ export default function LandingPage({ onLogin, onGuestLogin, isDarkMode, setIsDa
       if (authView === 'login') {
         if (!email || !password) throw new Error('Enter both email and password.');
         const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
-        onLogin({
+        const stored = readStoredSignupProfile(cred.user.uid);
+        const verifiedState = readVerificationState(cred.user.uid);
+
+        if (verifiedState?.verified === true) {
+          onLogin({
+            uid: cred.user.uid,
+            displayName: stored?.fullName || cred.user.displayName,
+            email: cred.user.email,
+            photoURL: cred.user.photoURL,
+            dob: stored?.dob || '',
+            age: stored?.age ?? calculateAgeFromDob(stored?.dob),
+            phone: stored?.phone || '',
+            gender: stored?.gender || 'unspecified',
+          });
+          return;
+        }
+
+        await requestOtpForMember({
           uid: cred.user.uid,
-          displayName: cred.user.displayName,
-          email: cred.user.email,
-          photoURL: cred.user.photoURL,
+          email: cred.user.email || email.trim(),
+          displayName: stored?.fullName || cred.user.displayName || '',
+          dob: stored?.dob || '',
+          age: stored?.age ?? calculateAgeFromDob(stored?.dob),
+          phone: stored?.phone || '',
+          gender: stored?.gender || 'unspecified',
         });
       } else {
-        if (!fullName.trim() || !email.trim() || !password || !confirmPassword) {
-          throw new Error('Complete all required fields.');
+        const trimmedName = fullName.trim();
+        const trimmedPhone = phone.trim();
+        const trimmedEmail = email.trim();
+        const computedAge = calculateAgeFromDob(dob);
+
+        if (!trimmedName || !dob || !trimmedPhone || !trimmedEmail || !password || !confirmPassword) {
+          throw new Error('Complete all required fields including date of birth and phone number.');
+        }
+        if (computedAge === null) {
+          throw new Error('Enter a valid date of birth.');
+        }
+        if (trimmedPhone.replace(/\D/g, '').length < 7) {
+          throw new Error('Enter a valid phone number.');
         }
         if (password !== confirmPassword) throw new Error('Passwords do not match.');
         if (password.length < 6) throw new Error('Password must be at least 6 characters.');
 
-        const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
-        await updateProfile(cred.user, { displayName: fullName.trim() });
-
-        try {
-          localStorage.setItem(
-            `hc_profile_${cred.user.uid}`,
-            JSON.stringify({ dob, gender, fullName: fullName.trim() })
-          );
-        } catch {
-          // ignore storage quota errors
-        }
-
-        try {
-          await sendEmailVerification(cred.user);
-        } catch {
-          // verification email optional
-        }
-
-        setSuccessMsg('Account created. Opening workspace');
-        onLogin({
-          uid: cred.user.uid,
-          displayName: fullName.trim(),
-          email: cred.user.email,
+        writePendingSignup({
+          fullName: trimmedName,
           dob,
+          age: computedAge,
+          phone: trimmedPhone,
+          gender,
+          email: trimmedEmail,
+        });
+
+        const cred = await createUserWithEmailAndPassword(auth, trimmedEmail, password);
+        await updateProfile(cred.user, { displayName: trimmedName });
+        saveUserProfile(cred.user.uid, {
+          fullName: trimmedName,
+          dob,
+          age: computedAge,
+          phone: trimmedPhone,
+          gender,
+          email: trimmedEmail,
+        });
+        clearPendingSignup();
+
+        await requestOtpForMember({
+          uid: cred.user.uid,
+          email: cred.user.email || trimmedEmail,
+          displayName: trimmedName,
+          dob,
+          age: computedAge,
+          phone: trimmedPhone,
           gender,
         });
       }
     } catch (error) {
+      clearPendingSignup();
       setAuthError(error.message?.replace('Firebase: ', '') || 'Authentication failed.');
     } finally {
       setIsAuthLoading(false);
@@ -318,6 +613,48 @@ export default function LandingPage({ onLogin, onGuestLogin, isDarkMode, setIsDa
           </div>
         )}
       </header>
+
+      {(pendingVerification || emailLinkNeedsEmail) && (
+        <div
+          style={{
+            background: 'var(--accent-soft)',
+            borderBottom: '1px solid var(--border-strong)',
+            padding: '10px 24px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 12,
+            flexWrap: 'wrap',
+            fontSize: 13,
+            color: 'var(--text-primary)',
+          }}
+        >
+          <span>
+            {pendingVerification?.mode === 'google_link'
+              ? `Google link verification required for ${pendingVerification.email} before dashboard access.`
+              : pendingVerification
+              ? `6-digit email OTP verification required for ${pendingVerification.email} before dashboard access.`
+              : 'Confirm your Google email to complete link verification.'}
+          </span>
+          <button
+            type="button"
+            onClick={() => document.getElementById('auth-section')?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
+            style={{
+              height: 28,
+              padding: '0 12px',
+              borderRadius: 6,
+              border: '1px solid var(--border-strong)',
+              background: 'var(--accent)',
+              color: 'var(--accent-fg)',
+              fontSize: 12,
+              fontWeight: 500,
+              cursor: 'pointer',
+            }}
+          >
+            Go to verification
+          </button>
+        </div>
+      )}
 
       {/* ── SECTION 1: HERO SCENE + RISING WORKSPACE PREVIEW ── */}
       <section
@@ -767,8 +1104,8 @@ export default function LandingPage({ onLogin, onGuestLogin, isDarkMode, setIsDa
               },
               {
                 icon: <Stethoscope size={18} strokeWidth={1.5} />,
-                title: 'Specialist directory and simulated telehealth',
-                desc: 'Filter clinicians by specialty, schedule appointment slots, and test a preview telehealth room that exports visit notes to your vault.',
+                title: 'Specialist directory and live telehealth',
+                desc: 'Filter clinicians by specialty, manage appointment slots, and join live browser video consults with notes saved directly to your vault.',
               },
             ].map((item) => (
               <Card key={item.title}>
@@ -802,17 +1139,33 @@ export default function LandingPage({ onLogin, onGuestLogin, isDarkMode, setIsDa
           </div>
 
           <h2 style={{ fontSize: 22, fontWeight: 500, margin: '0 0 6px' }}>
-            {authView === 'login' ? 'Sign in to your record' : authView === 'signup' ? 'Create an account' : 'Reset password'}
+            {activeAuthView === 'login'
+              ? 'Sign in to your record'
+              : activeAuthView === 'signup'
+              ? 'Create an account'
+              : activeAuthView === 'reset'
+              ? 'Reset password'
+              : activeAuthView === 'verify-otp'
+              ? 'Verify your email'
+              : activeAuthView === 'verify-google-link'
+              ? 'Verify Google sign-in link'
+              : 'Confirm your Gmail address'}
           </h2>
-          <p style={{ fontSize: 13, color: 'var(--text-secondary)', margin: '0 0 20px' }}>
-            {authView === 'login'
+          <p style={{ fontSize: 13, color: 'var(--text-secondary)', margin: '0 0 20px', lineHeight: 1.5 }}>
+            {activeAuthView === 'login'
               ? 'Access your personal health passport, medications, and AI triage chat'
-              : authView === 'signup'
+              : activeAuthView === 'signup'
               ? 'Set up your profile details or explore directly in guest demo mode'
-              : 'Enter your account email to receive password reset instructions'}
+              : activeAuthView === 'reset'
+              ? 'Enter your account email to receive password reset instructions'
+              : activeAuthView === 'verify-otp'
+              ? `Enter the 6-digit verification code sent to ${(otpTarget || pendingVerification)?.email || 'your email'}. Verification is required before opening the dashboard.`
+              : activeAuthView === 'verify-google-link'
+              ? `Click the verification link sent to ${(googleVerifyTarget || pendingVerification)?.email || 'your Gmail address'} to unlock the dashboard.`
+              : 'Enter the email address used for Google sign-in to complete link verification.'}
           </p>
 
-          {authError && (
+          {visibleAuthError && (
             <div
               style={{
                 background: 'var(--negative-soft)',
@@ -824,7 +1177,7 @@ export default function LandingPage({ onLogin, onGuestLogin, isDarkMode, setIsDa
                 fontSize: 13,
               }}
             >
-              {authError}
+              {visibleAuthError}
             </div>
           )}
 
@@ -848,6 +1201,202 @@ export default function LandingPage({ onLogin, onGuestLogin, isDarkMode, setIsDa
             </div>
           )}
 
+          {activeAuthView === 'verify-otp' ? (
+            <form onSubmit={handleVerifyOtpSubmit}>
+              <InputField
+                icon={<KeyRound size={16} strokeWidth={1.5} />}
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                placeholder="6-digit OTP code"
+                value={otpCode}
+                onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                required
+              />
+              <button
+                type="submit"
+                disabled={isAuthLoading || otpCode.length !== 6}
+                style={{
+                  width: '100%',
+                  height: 44,
+                  borderRadius: 8,
+                  border: 'none',
+                  background: isDarkMode ? '#eef1ef' : 'var(--accent)',
+                  color: isDarkMode ? '#151817' : '#ffffff',
+                  fontSize: 14,
+                  fontWeight: 500,
+                  cursor: isAuthLoading || otpCode.length !== 6 ? 'not-allowed' : 'pointer',
+                  opacity: isAuthLoading || otpCode.length !== 6 ? 0.65 : 1,
+                }}
+              >
+                {isAuthLoading ? 'Verifying...' : 'Verify and open dashboard'}
+              </button>
+              <div style={{ display: 'flex', gap: 10, marginTop: 12 }}>
+                <button
+                  type="button"
+                  disabled={isAuthLoading}
+                  onClick={handleResendOtp}
+                  style={{
+                    flex: 1,
+                    height: 38,
+                    borderRadius: 8,
+                    border: '1px solid var(--border-strong)',
+                    background: 'var(--bg-raised)',
+                    color: 'var(--text-primary)',
+                    fontSize: 12,
+                    fontWeight: 500,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 6,
+                  }}
+                >
+                  <RefreshCw size={13} strokeWidth={1.5} />
+                  <span>{activeOtpChallengeToken ? 'Resend OTP' : 'Send 6-digit OTP'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResetVerificationAccount}
+                  style={{
+                    flex: 1,
+                    height: 38,
+                    borderRadius: 8,
+                    border: '1px solid var(--border-strong)',
+                    background: 'transparent',
+                    color: 'var(--text-secondary)',
+                    fontSize: 12,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 6,
+                  }}
+                >
+                  <LogOut size={13} strokeWidth={1.5} />
+                  <span>Switch account</span>
+                </button>
+              </div>
+            </form>
+          ) : activeAuthView === 'verify-google-link' ? (
+            <div>
+              <div
+                style={{
+                  background: 'var(--bg-raised)',
+                  border: '1px solid var(--border-hairline)',
+                  borderRadius: 8,
+                  padding: 14,
+                  fontSize: 13,
+                  color: 'var(--text-secondary)',
+                  lineHeight: 1.55,
+                  marginBottom: 16,
+                }}
+              >
+                {googleLinkSent
+                  ? 'Open the verification link from your inbox on this browser to finish signing in. Access to the dashboard stays locked until the link is confirmed.'
+                  : 'Google sign-in requires confirming ownership via a verification link sent to your email address.'}
+              </div>
+              <button
+                type="button"
+                disabled={isAuthLoading}
+                onClick={handleResendGoogleLink}
+                style={{
+                  width: '100%',
+                  height: 44,
+                  borderRadius: 8,
+                  border: 'none',
+                  background: isDarkMode ? '#eef1ef' : 'var(--accent)',
+                  color: isDarkMode ? '#151817' : '#ffffff',
+                  fontSize: 14,
+                  fontWeight: 500,
+                  cursor: isAuthLoading ? 'wait' : 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 8,
+                }}
+              >
+                <RefreshCw size={15} strokeWidth={1.5} />
+                <span>{isAuthLoading ? 'Sending link...' : googleLinkSent ? 'Resend verification link' : 'Send verification link'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleResetVerificationAccount}
+                style={{
+                  width: '100%',
+                  height: 38,
+                  marginTop: 10,
+                  borderRadius: 8,
+                  border: '1px solid var(--border-strong)',
+                  background: 'transparent',
+                  color: 'var(--text-secondary)',
+                  fontSize: 12,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                }}
+              >
+                <LogOut size={13} strokeWidth={1.5} />
+                <span>Sign out and use another account</span>
+              </button>
+            </div>
+          ) : activeAuthView === 'confirm-email-link' ? (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!emailLinkConfirmInput.trim() || !onConfirmEmailLinkEmail) return;
+                setIsAuthLoading(true);
+                await onConfirmEmailLinkEmail(emailLinkConfirmInput.trim());
+                setIsAuthLoading(false);
+              }}
+            >
+              <InputField
+                icon={<Mail size={16} strokeWidth={1.5} />}
+                type="email"
+                placeholder="Enter your Google account email"
+                value={emailLinkConfirmInput}
+                onChange={(e) => setEmailLinkConfirmInput(e.target.value)}
+                required
+              />
+              <button
+                type="submit"
+                disabled={isAuthLoading}
+                style={{
+                  width: '100%',
+                  height: 44,
+                  borderRadius: 8,
+                  border: 'none',
+                  background: isDarkMode ? '#eef1ef' : 'var(--accent)',
+                  color: isDarkMode ? '#151817' : '#ffffff',
+                  fontSize: 14,
+                  fontWeight: 500,
+                  cursor: 'pointer',
+                }}
+              >
+                {isAuthLoading ? 'Completing verification...' : 'Complete link verification'}
+              </button>
+              <button
+                type="button"
+                onClick={handleResetVerificationAccount}
+                style={{
+                  width: '100%',
+                  height: 38,
+                  marginTop: 10,
+                  borderRadius: 8,
+                  border: '1px solid var(--border-strong)',
+                  background: 'transparent',
+                  color: 'var(--text-secondary)',
+                  fontSize: 12,
+                  cursor: 'pointer',
+                }}
+              >
+                Back to sign in
+              </button>
+            </form>
+          ) : (
+            <>
           <form onSubmit={handleAuthSubmit}>
             {authView === 'signup' && (
               <>
@@ -860,13 +1409,18 @@ export default function LandingPage({ onLogin, onGuestLogin, isDarkMode, setIsDa
                   required
                 />
                 <div style={{ display: 'flex', gap: 12 }}>
-                  <InputField
-                    icon={<Calendar size={16} strokeWidth={1.5} />}
-                    type="date"
-                    value={dob}
-                    onChange={(e) => setDob(e.target.value)}
-                    style={{ flex: 1 }}
-                  />
+                  <div style={{ flex: 1 }}>
+                    <InputField
+                      icon={<Calendar size={16} strokeWidth={1.5} />}
+                      type="date"
+                      title="Date of birth"
+                      aria-label="Date of birth"
+                      max={new Date().toISOString().split('T')[0]}
+                      value={dob}
+                      onChange={(e) => setDob(e.target.value)}
+                      required
+                    />
+                  </div>
                   <div style={{ flex: 1, marginBottom: 12 }}>
                     <select
                       value={gender}
@@ -889,6 +1443,14 @@ export default function LandingPage({ onLogin, onGuestLogin, isDarkMode, setIsDa
                     </select>
                   </div>
                 </div>
+                <InputField
+                  icon={<Phone size={16} strokeWidth={1.5} />}
+                  type="tel"
+                  placeholder="Phone number (e.g. +91 98765 43210)"
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  required
+                />
               </>
             )}
 
@@ -1040,6 +1602,8 @@ export default function LandingPage({ onLogin, onGuestLogin, isDarkMode, setIsDa
               {authView === 'login' ? 'Create an account' : 'Sign in'}
             </button>
           </p>
+            </>
+          )}
         </div>
       </section>
 

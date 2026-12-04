@@ -1,13 +1,13 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { signOut } from 'firebase/auth';
+import { signOut, updateProfile } from 'firebase/auth';
 import {
   LayoutDashboard, MessageSquare, Send, User, Bot, LogOut, Search,
   Sun, Moon, Paperclip, Menu, X, Stethoscope, Video, ThumbsUp,
   MessageCircle, Share2, Home, FolderHeart, AlertTriangle, Pill,
   HeartHandshake, Calculator, Trophy, Footprints, Droplets, Heart,
   Check, Play, Pause, RotateCcw, Download, FileText, ShoppingCart,
-  Plus, CircleGauge, MapPin, UsersRound, BriefcaseBusiness,
+  Plus, CircleGauge, MapPin, UsersRound, BriefcaseBusiness, Eye, Trash2,
   MessageSquareText, BedDouble, Volume2, ShieldCheck, Printer, Clock, Activity
 } from 'lucide-react';
 import { auth } from '../firebase';
@@ -18,9 +18,15 @@ import {
   computeTriageFallback,
 } from '../utils/api';
 import {
+  usePersistentState,
+  getUserStoragePrefix,
+  getLocalDateKey,
+  saveUserProfile,
   readStoredSignupProfile,
+  readPendingSignup,
   calculateAgeFromDob,
   downloadTextFile,
+  downloadDataUrl,
 } from '../utils/storage';
 import { soundEngine } from '../utils/qr';
 import {
@@ -52,6 +58,7 @@ import {
   AddMedicationModal,
   AppointmentBookingModal,
   CommentsDrawer,
+  DocumentPreviewModal,
   ShoppingCartDrawer,
   SOSModal,
   TelehealthVideoRoomModal,
@@ -117,7 +124,19 @@ const inputBase = {
   fontSize: 13,
 };
 
-export default function DashboardApp({ userSession, onLogout, isDarkMode, setIsDarkMode }) {
+const INITIAL_POST_COMMENTS = {
+  p1: [
+    { id: 'cm-1', user: 'Dr. Sneha Roy', text: 'Consistent pacing after 10 km sets a great baseline. Remember recovery fluids.', time: '14m ago' },
+  ],
+  p2: [
+    { id: 'cm-2', user: 'Ankita Halder', text: 'Pairing fiber with morning hydration kept my energy steady all week.', time: '8m ago' },
+  ],
+  p3: [
+    { id: 'cm-3', user: 'Priya Sengupta', text: 'Helpful reminder on maintaining recovery HR zones.', time: '5m ago' },
+  ],
+};
+
+export default function DashboardApp({ userSession, onUpdateSession, onLogout, isDarkMode, setIsDarkMode }) {
   const viewportWidth = useViewportWidth();
   const isMobile = viewportWidth < 768;
   const isTablet = viewportWidth >= 768 && viewportWidth < 1024;
@@ -148,38 +167,115 @@ export default function DashboardApp({ userSession, onLogout, isDarkMode, setIsD
     };
   }, []);
 
-  // Hydrate signup profile metadata (name, age from dob, gender)
-  const storedSignup = useMemo(
-    () => readStoredSignupProfile(userSession?.uid || auth?.currentUser?.uid),
-    [userSession?.uid]
-  );
+  // Hydrate signup profile metadata cleanly per authenticated UID
+  const activeUid = userSession?.uid || auth?.currentUser?.uid || null;
+  const storagePrefix = getUserStoragePrefix(userSession || (activeUid ? { uid: activeUid } : null));
+  const todayKey = useMemo(() => getLocalDateKey(), []);
 
-  const [userName, setUserName] = useState(
-    () => userSession?.displayName || auth?.currentUser?.displayName || storedSignup?.fullName || 'Alex Morgan'
+  const storedSignup = useMemo(
+    () => readStoredSignupProfile(activeUid),
+    [activeUid]
   );
+  const pendingSignup = useMemo(() => {
+    const p = readPendingSignup();
+    if (!p) return null;
+    if (p.email && userSession?.email && p.email.toLowerCase() !== userSession.email.toLowerCase()) return null;
+    return p;
+  }, [userSession?.email]);
+
+  const initialName =
+    userSession?.displayName ||
+    storedSignup?.fullName ||
+    pendingSignup?.fullName ||
+    auth?.currentUser?.displayName ||
+    (userSession?.isGuest ? 'Alex Morgan' : userSession?.email?.split('@')[0] || 'Member');
+
+  const initialAge =
+    userSession?.age ??
+    storedSignup?.age ??
+    pendingSignup?.age ??
+    calculateAgeFromDob(userSession?.dob || storedSignup?.dob || pendingSignup?.dob) ??
+    (userSession?.isGuest ? 28 : 25);
+
+  const initialPhone =
+    userSession?.phone ||
+    storedSignup?.phone ||
+    pendingSignup?.phone ||
+    (userSession?.isGuest ? '+91 98765 43210' : '');
+
+  const [userName, setUserName] = useState(initialName);
   const [userEmail] = useState(
-    () => userSession?.email || auth?.currentUser?.email || 'alex.morgan@healthcatch.ai'
+    () => userSession?.email || auth?.currentUser?.email || storedSignup?.email || (userSession?.isGuest ? 'guest@healthcatch.ai' : '')
   );
   const [userPhoto] = useState(
-    () => userSession?.photoURL || auth?.currentUser?.photoURL || ''
+    () => userSession?.photoURL || auth?.currentUser?.photoURL || storedSignup?.photoURL || ''
   );
-  const [userAge, setUserAge] = useState(
-    () => calculateAgeFromDob(userSession?.dob || storedSignup?.dob) || 28
+  const [userAge, setUserAge] = useState(initialAge);
+  const [userBloodGroup, setUserBloodGroup] = useState(
+    () => userSession?.bloodGroup || storedSignup?.bloodGroup || 'O Positive (O+)'
   );
-  const [userBloodGroup, setUserBloodGroup] = useState('O Positive (O+)');
-  const [userEmergencyContact, setUserEmergencyContact] = useState('+91 98765 43210');
-  const [userTargetSteps, setUserTargetSteps] = useState(10000);
-  const [userTargetWater, setUserTargetWater] = useState(3.0);
+  const [userEmergencyContact, setUserEmergencyContact] = useState(initialPhone);
+  const [userTargetSteps, setUserTargetSteps] = useState(
+    () => Number(userSession?.targetSteps ?? storedSignup?.targetSteps ?? 10000)
+  );
+  const [userTargetWater, setUserTargetWater] = useState(
+    () => Number(userSession?.targetWater ?? storedSignup?.targetWater ?? 3.0)
+  );
 
-  // Daily vitals state
-  const [waterGlasses, setWaterGlasses] = useState(8);
-  const [dailySteps, setDailySteps] = useState(7420);
-  const [todayMood, setTodayMood] = useState('Steady');
-  const [sleepHours, setSleepHours] = useState(7.5);
-  const [activeCalories, setActiveCalories] = useState(540);
+  // Sync if async Firebase profile / session updates after initial render
+  useEffect(() => {
+    if (userSession?.displayName && userSession.displayName !== userName) {
+      setUserName(userSession.displayName);
+    }
+    if (userSession?.age && userSession.age !== userAge) {
+      setUserAge(userSession.age);
+    }
+    if (userSession?.phone && !userEmergencyContact) {
+      setUserEmergencyContact(userSession.phone);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userSession?.displayName, userSession?.age, userSession?.phone]);
 
-  const [medications, setMedications] = useState(INITIAL_MEDICATIONS);
-  const [allergies, setAllergies] = useState(['Penicillin', 'Peanuts', 'Dust Mites']);
+  // Persisted daily vitals state
+  const [waterGlasses, setWaterGlasses] = usePersistentState(`${storagePrefix}_water_${todayKey}`, 8);
+  const [dailySteps, setDailySteps] = usePersistentState(`${storagePrefix}_steps_${todayKey}`, 7420);
+  const [todayMood, setTodayMood] = usePersistentState(`${storagePrefix}_mood_${todayKey}`, 'Steady');
+  const [sleepHours, setSleepHours] = usePersistentState(`${storagePrefix}_sleep_${todayKey}`, 7.5);
+  const [activeCalories, setActiveCalories] = usePersistentState(`${storagePrefix}_cals_${todayKey}`, 540);
+
+  // Rolling 7-day history built from persisted calendar keys + Today's live values
+  const weeklyHistory = useMemo(() => {
+    const baselineSteps = [6820, 8240, 7410, 9180, 6150, 9640];
+    const baselineWater = [2.25, 2.75, 2.5, 3.0, 2.0, 2.75];
+    const weekdayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const days = [];
+    for (let offset = 6; offset >= 0; offset -= 1) {
+      const dt = new Date();
+      dt.setDate(dt.getDate() - offset);
+      const dateKey = getLocalDateKey(dt);
+      const dayLabel = offset === 0 ? 'Today' : weekdayNames[dt.getDay()];
+      if (offset === 0) {
+        days.push({ dateKey, day: dayLabel, steps: dailySteps, waterLiters: waterGlasses * 0.25 });
+      } else {
+        const idx = 6 - offset;
+        let savedSteps = baselineSteps[idx];
+        let savedWater = baselineWater[idx];
+        try {
+          const rawS = localStorage.getItem(`${storagePrefix}_steps_${dateKey}`);
+          if (rawS !== null) savedSteps = Number(JSON.parse(rawS));
+          const rawW = localStorage.getItem(`${storagePrefix}_water_${dateKey}`);
+          if (rawW !== null) savedWater = Number(JSON.parse(rawW)) * 0.25;
+        } catch {
+          // ignore localStorage read errors
+        }
+        days.push({ dateKey, day: dayLabel, steps: savedSteps, waterLiters: savedWater });
+      }
+    }
+    return days;
+  }, [storagePrefix, dailySteps, waterGlasses]);
+
+  const [medications, setMedications] = usePersistentState(`${storagePrefix}_meds`, INITIAL_MEDICATIONS);
+  const [allergies, setAllergies] = usePersistentState(`${storagePrefix}_allergies`, ['Penicillin', 'Peanuts', 'Dust Mites']);
   const [newAllergyInput, setNewAllergyInput] = useState('');
 
   // Dynamic Health Score (derived directly from logged vitals)
@@ -192,9 +288,10 @@ export default function DashboardApp({ userSession, onLogout, isDarkMode, setIsD
   }, [waterGlasses, userTargetWater, dailySteps, userTargetSteps, sleepHours, todayMood]);
 
   // Challenges synced to live daily metrics
-  const [challenges, setChallenges] = useState(INITIAL_CHALLENGES);
-  const [userXP, setUserXP] = useState(850);
-  const [claimedChallenges, setClaimedChallenges] = useState({ c4: true });
+  const [challenges, setChallenges] = usePersistentState(`${storagePrefix}_challenges`, INITIAL_CHALLENGES);
+  const [userXP, setUserXP] = usePersistentState(`${storagePrefix}_xp`, 850);
+  const [claimedChallenges, setClaimedChallenges] = usePersistentState(`${storagePrefix}_claimed`, { c4: true });
+  const [completedHabits, setCompletedHabits] = usePersistentState(`${storagePrefix}_habits_${todayKey}`, {});
 
   const syncedChallenges = useMemo(
     () =>
@@ -211,28 +308,31 @@ export default function DashboardApp({ userSession, onLogout, isDarkMode, setIsD
   const nextLevelThreshold = (currentLevel - 3) * 250;
 
   // Cart & Market state
-  const [cart, setCart] = useState([]);
+  const [cart, setCart] = usePersistentState(`${storagePrefix}_cart`, []);
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [marketFilter, setMarketFilter] = useState('all');
   const [marketSearch, setMarketSearch] = useState('');
 
   // Doctors & Telehealth
   const [selectedDoctorForBooking, setSelectedDoctorForBooking] = useState(null);
+  const [reschedulingAppointment, setReschedulingAppointment] = useState(null);
   const [activeVideoCallDoctor, setActiveVideoCallDoctor] = useState(null);
   const [doctorSearch, setDoctorSearch] = useState('');
   const [doctorSpecFilter, setDoctorSpecFilter] = useState('All');
-  const [bookedAppointments, setBookedAppointments] = useState([
-    { doctorId: 1, doctorName: 'Dr. Amit Patel', date: 'Tomorrow', slot: '11:00 AM', type: 'video', reason: 'Routine cardiovascular check' },
+  const [bookedAppointments, setBookedAppointments] = usePersistentState(`${storagePrefix}_appointments`, [
+    { id: 'apt-default-1', doctorId: 1, doctorName: 'Dr. Amit Patel', date: new Date(Date.now() + 86400000).toISOString().split('T')[0], slot: '11:00 AM', type: 'video', reason: 'Routine cardiovascular check' },
   ]);
 
   // Medical Vault
-  const [vaultDocuments, setVaultDocuments] = useState(INITIAL_VAULT_DOCUMENTS);
+  const [vaultDocuments, setVaultDocuments] = usePersistentState(`${storagePrefix}_vault`, INITIAL_VAULT_DOCUMENTS);
   const [vaultCategory, setVaultCategory] = useState('All');
   const [vaultSearch, setVaultSearch] = useState('');
   const [isAddDocOpen, setIsAddDocOpen] = useState(false);
+  const [previewDocument, setPreviewDocument] = useState(null);
 
-  // Social Feed
-  const [feedPosts, setFeedPosts] = useState(INITIAL_FEED_POSTS);
+  // Social Feed & Persisted Comments
+  const [feedPosts, setFeedPosts] = usePersistentState(`${storagePrefix}_feed`, INITIAL_FEED_POSTS);
+  const [postComments, setPostComments] = usePersistentState(`${storagePrefix}_post_comments`, INITIAL_POST_COMMENTS);
   const [newPostText, setNewPostText] = useState('');
   const [newPostCategory, setNewPostCategory] = useState('Fitness');
   const [feedFilterTab, setFeedFilterTab] = useState('For you');
@@ -248,7 +348,7 @@ export default function DashboardApp({ userSession, onLogout, isDarkMode, setIsD
   }, [feedPosts, feedFilterTab]);
 
   // AI Chatbot
-  const [chatMessages, setChatMessages] = useState([
+  const [chatMessages, setChatMessages] = usePersistentState(`${storagePrefix}_chat`, [
     {
       sender: 'bot',
       text: 'Share symptoms, nutrition questions, or attach a lab report or prescription for plain-language review.',
@@ -317,18 +417,140 @@ export default function DashboardApp({ userSession, onLogout, isDarkMode, setIsD
   const [isCalculatingMetrics, setIsCalculatingMetrics] = useState(false);
 
   // Groups, Jobs, Donors
-  const [joinedGroups, setJoinedGroups] = useState({ g2: true, g3: true });
-  const [appliedJobs, setAppliedJobs] = useState({});
+  const [joinedGroups, setJoinedGroups] = usePersistentState(`${storagePrefix}_groups`, { g2: true, g3: true });
+  const [appliedJobs, setAppliedJobs] = usePersistentState(`${storagePrefix}_jobs`, {});
+  const [requestedDonors, setRequestedDonors] = usePersistentState(`${storagePrefix}_donors`, {});
   const [donorFilterBlood, setDonorFilterBlood] = useState('All');
   const [donorSearchCity, setDonorSearchCity] = useState('');
 
   // Direct Messaging
+  const [dmContacts, setDmContacts] = usePersistentState(`${storagePrefix}_dm_contacts`, INITIAL_DM_CONTACTS);
   const [activeChatContact, setActiveChatContact] = useState('Dr. Amit Patel');
   const [dmSearch, setDmSearch] = useState('');
   const [dmInput, setDmInput] = useState('');
-  const [unreadMap, setUnreadMap] = useState({ 'Dr. Amit Patel': 0, 'Dr. Sneha Roy': 0, 'Ankita Halder': 1, 'Care Coordinator': 0 });
-  const [conversations, setConversations] = useState(INITIAL_CONVERSATIONS);
+  const [unreadMap, setUnreadMap] = usePersistentState(`${storagePrefix}_dm_unread`, {
+    'Dr. Amit Patel': 0,
+    'Dr. Sneha Roy': 0,
+    'Ankita Halder': 1,
+    'Care Coordinator': 0,
+  });
+  const [conversations, setConversations] = usePersistentState(`${storagePrefix}_dm_threads`, INITIAL_CONVERSATIONS);
   const [mobileDmThreadOpen, setMobileDmThreadOpen] = useState(false);
+  const dmReplyTimersRef = useRef([]);
+
+  useEffect(() => {
+    const timers = dmReplyTimersRef.current;
+    return () => {
+      timers.forEach((id) => clearTimeout(id));
+    };
+  }, []);
+
+  const openChatWithSpecialist = (doctor) => {
+    setDmContacts((prev) => {
+      if (prev.some((c) => c.name === doctor.name)) return prev;
+      return [...prev, { name: doctor.name, role: doctor.spec, online: true, unread: 0 }];
+    });
+    setConversations((prev) => {
+      if (prev[doctor.name]) return prev;
+      return {
+        ...prev,
+        [doctor.name]: [
+          { sender: 'them', text: `Hello ${userName}, how can our ${doctor.spec} desk assist you today?`, time: 'Online' },
+        ],
+      };
+    });
+    setActiveChatContact(doctor.name);
+    setUnreadMap((prev) => ({ ...prev, [doctor.name]: 0 }));
+    if (isMobile) setMobileDmThreadOpen(true);
+    handleNav('messaging');
+  };
+
+  const handleSendDm = (textOverride) => {
+    const clean = (textOverride ?? dmInput).trim();
+    if (!clean) return;
+    const targetContact = activeChatContact;
+    const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    setConversations((prev) => ({
+      ...prev,
+      [targetContact]: [...(prev[targetContact] || []), { sender: 'me', text: clean, time: nowTime }],
+    }));
+    setDmInput('');
+    toast('Message sent');
+
+    const timerId = setTimeout(() => {
+      setConversations((prev) => ({
+        ...prev,
+        [targetContact]: [
+          ...(prev[targetContact] || []),
+          {
+            sender: 'them',
+            text: `Received your note regarding "${clean.slice(0, 48)}${clean.length > 48 ? '...' : ''}". We have logged it for review.`,
+            time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          },
+        ],
+      }));
+    }, 850);
+    dmReplyTimersRef.current.push(timerId);
+  };
+
+  const handleDownloadDocument = (doc) => {
+    if (doc.fileDataUrl) {
+      downloadDataUrl(doc.name, doc.fileDataUrl);
+      toast(`Downloaded ${doc.name}`);
+      return;
+    }
+    const content = doc.content || `Document: ${doc.name}\nCategory: ${doc.category}\nDate: ${doc.date}\nSummary: ${doc.summary || 'N/A'}\n`;
+    downloadTextFile(`${doc.name.replace(/\.[^.]+$/, '')}.txt`, content);
+    toast(`Exported ${doc.name}`);
+  };
+
+  const handleSavePreferences = async () => {
+    const cleanName = userName.trim() || 'Member';
+    const cleanAge = Math.max(1, Math.min(115, Number(userAge) || 25));
+    const cleanSteps = Math.max(1000, Number(userTargetSteps) || 10000);
+    const cleanWater = Math.max(1, Number(userTargetWater) || 3.0);
+
+    setUserName(cleanName);
+    setUserAge(cleanAge);
+    setUserTargetSteps(cleanSteps);
+    setUserTargetWater(cleanWater);
+    setMetricsAge(cleanAge);
+
+    const payload = {
+      fullName: cleanName,
+      age: cleanAge,
+      bloodGroup: userBloodGroup,
+      phone: userEmergencyContact.trim(),
+      targetSteps: cleanSteps,
+      targetWater: cleanWater,
+      gender: metricsGender,
+    };
+
+    if (activeUid) {
+      saveUserProfile(activeUid, payload);
+      if (auth?.currentUser) {
+        try {
+          await updateProfile(auth.currentUser, { displayName: cleanName });
+        } catch {
+          // ignore network errors when offline
+        }
+      }
+    }
+
+    if (onUpdateSession) {
+      onUpdateSession({
+        displayName: cleanName,
+        age: cleanAge,
+        bloodGroup: userBloodGroup,
+        phone: userEmergencyContact.trim(),
+        targetSteps: cleanSteps,
+        targetWater: cleanWater,
+        gender: metricsGender,
+      });
+    }
+
+    toast('Preferences saved');
+  };
 
   // Modals
   const [isSOSOpen, setIsSOSOpen] = useState(false);
@@ -1140,6 +1362,7 @@ export default function DashboardApp({ userSession, onLogout, isDarkMode, setIsD
                       targetSteps={userTargetSteps}
                       waterLiters={waterGlasses * 0.25}
                       targetWater={userTargetWater}
+                      weeklyHistory={weeklyHistory}
                     />
 
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -1190,34 +1413,57 @@ export default function DashboardApp({ userSession, onLogout, isDarkMode, setIsD
                                 >
                                   {med.name}
                                 </p>
-                                <p className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', margin: '2px 0 0' }}>
-                                  {med.time}
-                                </p>
+                                  <p className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', margin: '2px 0 0' }}>
+                                    {med.time}
+                                  </p>
+                                </div>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setMedications((prev) => prev.filter((m) => m.id !== med.id));
+                                      toast(`Removed ${med.name}`);
+                                    }}
+                                    aria-label={`Delete ${med.name}`}
+                                    style={{
+                                      width: 28,
+                                      height: 28,
+                                      borderRadius: 6,
+                                      border: '1px solid var(--border-hairline)',
+                                      background: 'transparent',
+                                      color: 'var(--text-muted)',
+                                      cursor: 'pointer',
+                                      display: 'grid',
+                                      placeItems: 'center',
+                                    }}
+                                  >
+                                    <Trash2 size={13} strokeWidth={1.5} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setMedications((prev) =>
+                                        prev.map((m) => (m.id === med.id ? { ...m, taken: !m.taken } : m))
+                                      );
+                                      toast(med.taken ? `Marked ${med.name} pending` : `Logged ${med.name}`);
+                                    }}
+                                    aria-label={`Toggle ${med.name}`}
+                                    style={{
+                                      width: 28,
+                                      height: 28,
+                                      borderRadius: 6,
+                                      border: `1px solid ${med.taken ? 'var(--positive)' : 'var(--border-strong)'}`,
+                                      background: med.taken ? 'var(--positive)' : 'transparent',
+                                      color: med.taken ? '#ffffff' : 'var(--text-muted)',
+                                      cursor: 'pointer',
+                                      display: 'grid',
+                                      placeItems: 'center',
+                                    }}
+                                  >
+                                    <Check size={14} strokeWidth={1.8} />
+                                  </button>
+                                </div>
                               </div>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setMedications((prev) =>
-                                    prev.map((m) => (m.id === med.id ? { ...m, taken: !m.taken } : m))
-                                  );
-                                  toast(med.taken ? `Marked ${med.name} pending` : `Logged ${med.name}`);
-                                }}
-                                aria-label={`Toggle ${med.name}`}
-                                style={{
-                                  width: 28,
-                                  height: 28,
-                                  borderRadius: 6,
-                                  border: `1px solid ${med.taken ? 'var(--positive)' : 'var(--border-strong)'}`,
-                                  background: med.taken ? 'var(--positive)' : 'transparent',
-                                  color: med.taken ? '#ffffff' : 'var(--text-muted)',
-                                  cursor: 'pointer',
-                                  display: 'grid',
-                                  placeItems: 'center',
-                                }}
-                              >
-                                <Check size={14} strokeWidth={1.8} />
-                              </button>
-                            </div>
                           ))}
                         </div>
                       </Card>
@@ -1656,24 +1902,38 @@ export default function DashboardApp({ userSession, onLogout, isDarkMode, setIsD
                         { title: 'Post-lunch walk', detail: '15 minutes of gentle walking blunts post-meal glucose spikes.', time: '13:30', xp: 50 },
                         { title: 'Electrolyte replenishment', detail: 'Maintain sodium and magnesium balance after exercise.', time: '16:00', xp: 30 },
                         { title: 'Screen dimming window', detail: 'Lower blue-light brightness 30 minutes prior to sleep.', time: '22:30', xp: 60 },
-                      ].map((item) => (
-                        <div
-                          key={item.title}
-                          style={{
-                            padding: 16,
-                            borderRadius: 12,
-                            background: 'var(--bg-page)',
-                            border: '1px solid var(--border-hairline)',
-                          }}
-                        >
-                          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8 }}>
-                            <span className="mono" style={{ fontSize: 11, color: 'var(--accent)' }}>{item.time}</span>
-                            <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>+{item.xp} XP</span>
-                          </div>
-                          <h4 style={{ fontSize: 14, fontWeight: 500, margin: '0 0 4px' }}>{item.title}</h4>
-                          <p style={{ fontSize: 12, color: 'var(--text-secondary)', margin: 0 }}>{item.detail}</p>
-                        </div>
-                      ))}
+                      ].map((item) => {
+                        const done = Boolean(completedHabits[item.title]);
+                        return (
+                          <button
+                            key={item.title}
+                            type="button"
+                            onClick={() => {
+                              setCompletedHabits((prev) => ({ ...prev, [item.title]: !done }));
+                              setUserXP((prev) => Math.max(0, prev + (done ? -item.xp : item.xp)));
+                              toast(done ? `Unchecked ${item.title}` : `Completed ${item.title} (+${item.xp} XP)`);
+                            }}
+                            style={{
+                              textAlign: 'left',
+                              padding: 16,
+                              borderRadius: 12,
+                              background: done ? 'var(--accent-soft)' : 'var(--bg-page)',
+                              border: `1px solid ${done ? 'var(--accent)' : 'var(--border-hairline)'}`,
+                              color: 'var(--text-primary)',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                              <span className="mono" style={{ fontSize: 11, color: 'var(--accent)' }}>{item.time}</span>
+                              <span className="mono" style={{ fontSize: 11, color: done ? 'var(--positive)' : 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                {done ? <><Check size={12} strokeWidth={2} /> Done</> : `+${item.xp} XP`}
+                              </span>
+                            </div>
+                            <h4 style={{ fontSize: 14, fontWeight: 500, margin: '0 0 4px' }}>{item.title}</h4>
+                            <p style={{ fontSize: 12, color: 'var(--text-secondary)', margin: 0 }}>{item.detail}</p>
+                          </button>
+                        );
+                      })}
                     </div>
                   </Card>
                 </div>
@@ -1789,35 +2049,37 @@ export default function DashboardApp({ userSession, onLogout, isDarkMode, setIsD
                     <h3 style={{ fontSize: 16, fontWeight: 500, margin: '0 0 16px' }}>Community standings</h3>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                       {[
-                        { rank: 1, name: 'Ankita Halder', xp: 1420, streak: '24 days' },
-                        { rank: 2, name: 'Dr. Sneha Roy', xp: 1280, streak: '18 days' },
-                        { rank: 3, name: `${userName} (You)`, xp: userXP, streak: '14 days', self: true },
-                        { rank: 4, name: 'Rahul Bose', xp: 790, streak: '9 days' },
-                        { rank: 5, name: 'Priya Sengupta', xp: 680, streak: '7 days' },
-                      ].map((row) => (
-                        <div
-                          key={row.rank}
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            padding: '10px 12px',
-                            borderRadius: 10,
-                            background: row.self ? 'var(--accent-soft)' : 'var(--bg-page)',
-                            border: `1px solid ${row.self ? 'var(--accent)' : 'var(--border-hairline)'}`,
-                          }}
-                        >
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                            <span className="mono" style={{ width: 24, fontSize: 13, color: 'var(--text-muted)' }}>#{row.rank}</span>
-                            <UserAvatar name={row.name.replace(' (You)', '')} size={32} />
-                            <div>
-                              <p style={{ fontSize: 13, fontWeight: 500, margin: 0 }}>{row.name}</p>
-                              <p className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', margin: '2px 0 0' }}>{row.streak} streak</p>
+                        { name: 'Ankita Halder', xp: 1420, streak: '24 days' },
+                        { name: 'Dr. Sneha Roy', xp: 1280, streak: '18 days' },
+                        { name: `${userName} (You)`, xp: userXP, streak: '14 days', self: true },
+                        { name: 'Rahul Bose', xp: 790, streak: '9 days' },
+                        { name: 'Priya Sengupta', xp: 680, streak: '7 days' },
+                      ]
+                        .sort((a, b) => b.xp - a.xp)
+                        .map((row, idx) => (
+                          <div
+                            key={row.name}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              padding: '10px 12px',
+                              borderRadius: 10,
+                              background: row.self ? 'var(--accent-soft)' : 'var(--bg-page)',
+                              border: `1px solid ${row.self ? 'var(--accent)' : 'var(--border-hairline)'}`,
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                              <span className="mono" style={{ width: 24, fontSize: 13, color: 'var(--text-muted)' }}>#{idx + 1}</span>
+                              <UserAvatar name={row.name.replace(' (You)', '')} size={32} />
+                              <div>
+                                <p style={{ fontSize: 13, fontWeight: 500, margin: 0 }}>{row.name}</p>
+                                <p className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', margin: '2px 0 0' }}>{row.streak} streak</p>
+                              </div>
                             </div>
+                            <span className="mono" style={{ fontSize: 13, color: 'var(--accent)' }}>{row.xp} XP</span>
                           </div>
-                          <span className="mono" style={{ fontSize: 13, color: 'var(--accent)' }}>{row.xp} XP</span>
-                        </div>
-                      ))}
+                        ))}
                     </div>
                   </Card>
                 </div>
@@ -1839,8 +2101,92 @@ export default function DashboardApp({ userSession, onLogout, isDarkMode, setIsD
                   <SectionHeader
                     label="Specialists"
                     title="Consult verified practitioners"
-                    subtitle="Schedule video appointments or in-clinic visits by specialty"
+                    subtitle="Manage booked appointments, message specialists, or join a live video room"
                   />
+
+                  {bookedAppointments.length > 0 && (
+                    <Card style={{ marginBottom: 20 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                        <h3 style={{ fontSize: 15, fontWeight: 500, margin: 0 }}>Your booked appointments</h3>
+                        <span className="mono" style={{ fontSize: 12, color: 'var(--accent)' }}>{bookedAppointments.length} scheduled</span>
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                        {bookedAppointments.map((apt, idx) => {
+                          const docObj = MOCK_DOCTORS_LIST.find((d) => d.id === apt.doctorId) || {
+                            id: apt.doctorId || idx,
+                            name: apt.doctorName,
+                            spec: 'Specialist',
+                            fee: 'Included',
+                          };
+                          return (
+                            <div
+                              key={apt.id || idx}
+                              style={{
+                                display: 'flex',
+                                flexWrap: 'wrap',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: 12,
+                                padding: 12,
+                                borderRadius: 10,
+                                background: 'var(--bg-page)',
+                                border: '1px solid var(--border-hairline)',
+                              }}
+                            >
+                              <div>
+                                <p style={{ fontSize: 14, fontWeight: 500, margin: 0 }}>{apt.doctorName}</p>
+                                <p className="mono" style={{ fontSize: 12, color: 'var(--text-muted)', margin: '2px 0 0' }}>
+                                  {apt.date} · {apt.slot} · {apt.type === 'video' ? 'Video consult' : 'In clinic'}
+                                  {apt.reason ? ` — ${apt.reason}` : ''}
+                                </p>
+                              </div>
+                              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                                {apt.type === 'video' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setActiveVideoCallDoctor(docObj)}
+                                    style={{ ...btnPrimary, height: 32, padding: '0 12px', fontSize: 12 }}
+                                  >
+                                    <Video size={14} strokeWidth={1.5} />
+                                    <span>Join video</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => openChatWithSpecialist(docObj)}
+                                  style={{ ...btnSecondary, height: 32, padding: '0 10px', fontSize: 12 }}
+                                >
+                                  Message
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setReschedulingAppointment({ ...apt, _index: idx });
+                                    setSelectedDoctorForBooking(docObj);
+                                  }}
+                                  style={{ ...btnSecondary, height: 32, padding: '0 10px', fontSize: 12 }}
+                                >
+                                  Reschedule
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setBookedAppointments((prev) =>
+                                      prev.filter((item, itemIdx) => (apt.id ? item.id !== apt.id : itemIdx !== idx))
+                                    );
+                                    toast(`Canceled appointment with ${apt.doctorName}`);
+                                  }}
+                                  style={{ ...btnSecondary, height: 32, padding: '0 10px', fontSize: 12, color: 'var(--negative)' }}
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </Card>
+                  )}
 
                   <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', marginBottom: 20 }}>
                     <div style={{ position: 'relative', flex: 1, minWidth: 220 }}>
@@ -1912,7 +2258,10 @@ export default function DashboardApp({ userSession, onLogout, isDarkMode, setIsD
 
                         <div style={{ display: 'flex', gap: 8 }}>
                           <button type="button" onClick={() => setSelectedDoctorForBooking(doc)} style={{ ...btnPrimary, flex: 1 }}>
-                            Book appointment
+                            Book
+                          </button>
+                          <button type="button" onClick={() => openChatWithSpecialist(doc)} style={{ ...btnSecondary, padding: '0 12px' }} title={`Message ${doc.name}`}>
+                            <MessageSquareText size={15} strokeWidth={1.5} />
                           </button>
                           <button type="button" onClick={() => setActiveVideoCallDoctor(doc)} style={btnSecondary}>
                             <Video size={15} strokeWidth={1.5} />
@@ -2300,17 +2649,19 @@ export default function DashboardApp({ userSession, onLogout, isDarkMode, setIsD
                           <div style={{ display: 'flex', gap: 8 }}>
                             <button
                               type="button"
-                              onClick={() => {
-                                downloadTextFile(
-                                  `${doc.name.replace(/\.[^.]+$/, '')}_record.txt`,
-                                  `Document: ${doc.name}\nCategory: ${doc.category}\nDate: ${doc.date}\nSummary: ${doc.summary || 'N/A'}\n`
-                                );
-                                toast(`Exported ${doc.name}`);
-                              }}
+                              onClick={() => setPreviewDocument(doc)}
+                              style={{ ...btnSecondary, height: 32, padding: '0 10px', fontSize: 12 }}
+                            >
+                              <Eye size={14} strokeWidth={1.5} />
+                              <span>Preview</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadDocument(doc)}
                               style={{ ...btnSecondary, flex: 1, height: 32, fontSize: 12 }}
                             >
                               <Download size={14} strokeWidth={1.5} />
-                              <span>Export</span>
+                              <span>Download</span>
                             </button>
                             <button
                               type="button"
@@ -2746,14 +3097,40 @@ export default function DashboardApp({ userSession, onLogout, isDarkMode, setIsD
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                     {visibleFeedPosts.map((post) => (
                       <Card key={post.id}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
-                          <UserAvatar name={post.name} size={36} />
-                          <div>
-                            <p style={{ fontSize: 14, fontWeight: 500, margin: 0 }}>{post.name}</p>
-                            <p className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', margin: '2px 0 0' }}>
-                              {post.time} · {post.category}
-                            </p>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 12 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                            <UserAvatar name={post.name} size={36} />
+                            <div>
+                              <p style={{ fontSize: 14, fontWeight: 500, margin: 0 }}>{post.name}</p>
+                              <p className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', margin: '2px 0 0' }}>
+                                {post.time} · {post.category}
+                              </p>
+                            </div>
                           </div>
+                          {post.name !== userName && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFeedPosts((prev) =>
+                                  prev.map((p) => (p.id === post.id ? { ...p, following: !p.following } : p))
+                                );
+                                toast(post.following ? `Unfollowed ${post.name}` : `Following ${post.name}`);
+                              }}
+                              style={{
+                                height: 28,
+                                padding: '0 10px',
+                                borderRadius: 6,
+                                border: `1px solid ${post.following ? 'var(--accent)' : 'var(--border-hairline)'}`,
+                                background: post.following ? 'var(--accent-soft)' : 'transparent',
+                                color: post.following ? 'var(--accent)' : 'var(--text-secondary)',
+                                fontSize: 12,
+                                fontWeight: 500,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              {post.following ? 'Following' : 'Follow'}
+                            </button>
+                          )}
                         </div>
                         <p style={{ fontSize: 14, lineHeight: 1.55, margin: '0 0 14px' }}>{post.text}</p>
                         <div style={{ display: 'flex', gap: 20, borderTop: '1px solid var(--border-hairline)', paddingTop: 12 }}>
@@ -2797,7 +3174,7 @@ export default function DashboardApp({ userSession, onLogout, isDarkMode, setIsD
                             }}
                           >
                             <MessageCircle size={15} strokeWidth={1.5} />
-                            <span className="mono">{post.comments}</span>
+                            <span className="mono">{(postComments[post.id] || []).length || post.comments}</span>
                           </button>
                           <button
                             type="button"
@@ -3067,10 +3444,20 @@ export default function DashboardApp({ userSession, onLogout, isDarkMode, setIsD
                           <button
                             type="button"
                             disabled={!d.available}
-                            onClick={() => toast(`Request alert queued for ${d.name}`)}
-                            style={d.available ? { ...btnSecondary, height: 32, fontSize: 12, color: 'var(--negative)', borderColor: 'var(--negative)' } : { ...btnSecondary, height: 32, fontSize: 12, opacity: 0.45 }}
+                            onClick={() => {
+                              const already = Boolean(requestedDonors[d.name]);
+                              setRequestedDonors((prev) => ({ ...prev, [d.name]: !already }));
+                              toast(already ? `Canceled contact request for ${d.name}` : `Contact request logged for ${d.name}`);
+                            }}
+                            style={
+                              !d.available
+                                ? { ...btnSecondary, height: 32, fontSize: 12, opacity: 0.45 }
+                                : requestedDonors[d.name]
+                                ? { ...btnSecondary, height: 32, fontSize: 12, color: 'var(--positive)', borderColor: 'var(--positive)' }
+                                : { ...btnSecondary, height: 32, fontSize: 12, color: 'var(--negative)', borderColor: 'var(--negative)' }
+                            }
                           >
-                            {d.available ? 'Request contact' : 'Offline'}
+                            {!d.available ? 'Offline' : requestedDonors[d.name] ? 'Request sent' : 'Request contact'}
                           </button>
                         </div>
                       </Card>
@@ -3102,16 +3489,32 @@ export default function DashboardApp({ userSession, onLogout, isDarkMode, setIsD
                     {/* Contact List */}
                     {(!isMobile || !mobileDmThreadOpen) && (
                       <Card style={{ padding: 0, overflow: 'hidden' }}>
-                        <div style={{ padding: 12, borderBottom: '1px solid var(--border-hairline)' }}>
+                        <div style={{ padding: 12, borderBottom: '1px solid var(--border-hairline)', display: 'flex', flexDirection: 'column', gap: 8 }}>
                           <input
                             type="text"
-                            placeholder="Search"
+                            placeholder="Search conversations"
                             value={dmSearch}
                             onChange={(e) => setDmSearch(e.target.value)}
                             style={inputBase}
                           />
+                          <select
+                            aria-label="Start conversation with a specialist"
+                            value=""
+                            onChange={(e) => {
+                              const doc = MOCK_DOCTORS_LIST.find((d) => String(d.id) === e.target.value);
+                              if (doc) openChatWithSpecialist(doc);
+                            }}
+                            style={{ ...inputBase, height: 34, fontSize: 12, cursor: 'pointer' }}
+                          >
+                            <option value="">+ Message a specialist...</option>
+                            {MOCK_DOCTORS_LIST.map((d) => (
+                              <option key={d.id} value={d.id}>
+                                {d.name} ({d.spec})
+                              </option>
+                            ))}
+                          </select>
                         </div>
-                        {INITIAL_DM_CONTACTS.filter((c) => {
+                        {dmContacts.filter((c) => {
                           const thread = conversations[c.name] || [];
                           const latestText = thread[thread.length - 1]?.text || '';
                           const q = dmSearch.toLowerCase();
@@ -3249,27 +3652,14 @@ export default function DashboardApp({ userSession, onLogout, isDarkMode, setIsD
                             onChange={(e) => setDmInput(e.target.value)}
                             onKeyDown={(e) => {
                               if (e.key === 'Enter' && dmInput.trim()) {
-                                setConversations((prev) => ({
-                                  ...prev,
-                                  [activeChatContact]: [...(prev[activeChatContact] || []), { sender: 'me', text: dmInput.trim(), time: 'Now' }],
-                                }));
-                                setDmInput('');
-                                toast('Message sent');
+                                handleSendDm();
                               }
                             }}
                             style={{ ...inputBase, flex: 1 }}
                           />
                           <button
                             type="button"
-                            onClick={() => {
-                              if (!dmInput.trim()) return;
-                              setConversations((prev) => ({
-                                ...prev,
-                                [activeChatContact]: [...(prev[activeChatContact] || []), { sender: 'me', text: dmInput.trim(), time: 'Now' }],
-                              }));
-                              setDmInput('');
-                              toast('Message sent');
-                            }}
+                            onClick={() => handleSendDm()}
                             style={{ ...btnPrimary, height: 40 }}
                           >
                             <Send size={15} strokeWidth={1.5} />
@@ -3341,7 +3731,7 @@ export default function DashboardApp({ userSession, onLogout, isDarkMode, setIsD
                     </div>
 
                     <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
-                      <button type="button" onClick={() => toast('Preferences saved')} style={btnPrimary}>
+                      <button type="button" onClick={handleSavePreferences} style={btnPrimary}>
                         Save preferences
                       </button>
                       <button type="button" onClick={() => setIsDarkMode(!isDarkMode)} style={btnSecondary}>
@@ -3413,11 +3803,27 @@ export default function DashboardApp({ userSession, onLogout, isDarkMode, setIsD
         {selectedDoctorForBooking && (
           <AppointmentBookingModal
             doctor={selectedDoctorForBooking}
-            onClose={() => setSelectedDoctorForBooking(null)}
-            onConfirm={(appData) => {
-              setBookedAppointments((prev) => [appData, ...prev]);
+            initialBooking={reschedulingAppointment}
+            onClose={() => {
               setSelectedDoctorForBooking(null);
-              toast(`Appointment booked with ${appData.doctorName} for ${appData.date} at ${appData.slot}`);
+              setReschedulingAppointment(null);
+            }}
+            onConfirm={(appData) => {
+              if (reschedulingAppointment) {
+                setBookedAppointments((prev) =>
+                  prev.map((item, idx) =>
+                    (reschedulingAppointment.id ? item.id === reschedulingAppointment.id : idx === reschedulingAppointment._index)
+                      ? { ...appData, id: item.id || `apt-${Date.now()}` }
+                      : item
+                  )
+                );
+                toast(`Rescheduled appointment with ${appData.doctorName} to ${appData.date} at ${appData.slot}`);
+              } else {
+                setBookedAppointments((prev) => [{ ...appData, id: `apt-${Date.now()}` }, ...prev]);
+                toast(`Appointment booked with ${appData.doctorName} for ${appData.date} at ${appData.slot}`);
+              }
+              setSelectedDoctorForBooking(null);
+              setReschedulingAppointment(null);
             }}
           />
         )}
@@ -3427,8 +3833,19 @@ export default function DashboardApp({ userSession, onLogout, isDarkMode, setIsD
         {activeVideoCallDoctor && (
           <TelehealthVideoRoomModal
             doctor={activeVideoCallDoctor}
+            patientName={userName}
             onClose={() => setActiveVideoCallDoctor(null)}
             onSaveSummary={(doc) => setVaultDocuments((prev) => [doc, ...prev])}
+          />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {previewDocument && (
+          <DocumentPreviewModal
+            doc={previewDocument}
+            onClose={() => setPreviewDocument(null)}
+            onDownload={handleDownloadDocument}
           />
         )}
       </AnimatePresence>
@@ -3481,10 +3898,23 @@ export default function DashboardApp({ userSession, onLogout, isDarkMode, setIsD
         {activeCommentsPost && (
           <CommentsDrawer
             post={activeCommentsPost}
+            comments={postComments[activeCommentsPost.id] || []}
             onClose={() => setActiveCommentsPost(null)}
-            onAddComment={() => {
-              setFeedPosts((prev) =>
-                prev.map((p) => (p.id === activeCommentsPost.id ? { ...p, comments: p.comments + 1 } : p))
+            onAddComment={(text) => {
+              const targetId = activeCommentsPost.id;
+              const newComment = {
+                id: `cm-${Date.now()}`,
+                user: userName,
+                text,
+                time: 'Just now',
+              };
+              const nextCount = (postComments[targetId] || []).length + 1;
+              setPostComments((prev) => ({
+                ...prev,
+                [targetId]: [...(prev[targetId] || []), newComment],
+              }));
+              setFeedPosts((posts) =>
+                posts.map((p) => (p.id === targetId ? { ...p, comments: nextCount } : p))
               );
               toast('Reply published');
             }}

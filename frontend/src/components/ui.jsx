@@ -319,13 +319,27 @@ export function QrMatrixSvg({ value, size = 128 }) {
 }
 
 // ── Centerpiece 7-Day Activity & Hydration SVG Chart ─────────────────────
-export function WeeklyActivityChart({ dailySteps, targetSteps, waterLiters, targetWater }) {
+export function WeeklyActivityChart({ dailySteps, targetSteps, waterLiters, targetWater, weeklyHistory }) {
   const [metric, setMetric] = useState('steps');
   const [hoveredIndex, setHoveredIndex] = useState(null);
 
   const series = useMemo(() => {
+    if (Array.isArray(weeklyHistory) && weeklyHistory.length === 7) {
+      const baselinesSteps = [6400, 7100, 6900, 7800, 6600, 8100, 7200];
+      const baselinesWater = [2.0, 2.25, 2.25, 2.5, 2.25, 2.5, 2.25];
+      return weeklyHistory.map((item, idx) => {
+        const isLast = idx === 6;
+        return {
+          day: isLast ? 'Today' : item.day,
+          value: metric === 'steps' ? (isLast ? dailySteps : item.steps) : Number((isLast ? waterLiters : item.waterLiters).toFixed(2)),
+          baseline: metric === 'steps' ? baselinesSteps[idx] : baselinesWater[idx],
+          isCurrent: isLast,
+        };
+      });
+    }
+
     if (metric === 'steps') {
-      const prior = [
+      return [
         { day: 'Mon', value: 6820, baseline: 6400 },
         { day: 'Tue', value: 8240, baseline: 7100 },
         { day: 'Wed', value: 7410, baseline: 6900 },
@@ -334,7 +348,6 @@ export function WeeklyActivityChart({ dailySteps, targetSteps, waterLiters, targ
         { day: 'Sat', value: 9640, baseline: 8100 },
         { day: 'Today', value: dailySteps, baseline: 7200, isCurrent: true },
       ];
-      return prior;
     }
     return [
       { day: 'Mon', value: 2.25, baseline: 2.0 },
@@ -345,7 +358,7 @@ export function WeeklyActivityChart({ dailySteps, targetSteps, waterLiters, targ
       { day: 'Sat', value: 2.75, baseline: 2.5 },
       { day: 'Today', value: waterLiters, baseline: 2.25, isCurrent: true },
     ];
-  }, [metric, dailySteps, waterLiters]);
+  }, [metric, dailySteps, waterLiters, weeklyHistory]);
 
   const maxVal = useMemo(() => {
     const rawMax = Math.max(...series.map((d) => d.value), metric === 'steps' ? targetSteps : targetWater);
