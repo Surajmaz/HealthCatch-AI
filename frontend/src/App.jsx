@@ -6,11 +6,16 @@ import {
   signInWithEmailLink,
   signOut,
 } from 'firebase/auth';
-import { Loader2 } from 'lucide-react';
+import { Loader2, Clock, RotateCcw, LogOut, ShieldAlert } from 'lucide-react';
 import { Analytics } from '@vercel/analytics/react';
 import { auth } from './firebase';
-import { ToastHost } from './components/ui';
+import { BrandMark, ToastHost } from './components/ui';
 import LandingPage from './components/LandingPage';
+import {
+  syncMemberAccount,
+  fetchMemberAccountStatus,
+  recoverMemberAccount,
+} from './utils/api';
 import {
   readStoredSignupProfile,
   readPendingSignup,
@@ -19,10 +24,32 @@ import {
   saveUserProfile,
   readPendingEmailLink,
   clearPendingEmailLink,
+  readAccountGovernance,
+  saveAccountGovernance,
+  computeDaysRemaining,
   calculateAgeFromDob,
 } from './utils/storage';
+import { toast } from './utils/toast';
 
 const DashboardApp = lazy(() => import('./components/DashboardApp'));
+const AdminConsole = lazy(() => import('./components/AdminConsole'));
+
+function resolveAdminRoutePath() {
+  const raw = typeof import.meta.env.VITE_ADMIN_PATH === 'string'
+    ? import.meta.env.VITE_ADMIN_PATH.trim().replace(/^["']|["']$/g, '')
+    : '';
+  const path = raw || '/__hc-ops-vault';
+  return path.startsWith('/') ? path : `/${path}`;
+}
+
+const ADMIN_ROUTE_PATH = resolveAdminRoutePath();
+
+function isCurrentRouteAdmin() {
+  if (typeof window === 'undefined') return false;
+  const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
+  const normalizedAdmin = ADMIN_ROUTE_PATH.replace(/\/+$/, '');
+  return pathname === normalizedAdmin || window.location.hash === `#${normalizedAdmin}`;
+}
 
 function isGoogleProviderUser(user) {
   return Boolean(user?.providerData?.some((item) => item.providerId === 'google.com'));
@@ -82,11 +109,45 @@ function App() {
   });
   const [isAuthReady, setIsAuthReady] = useState(() => !auth);
   const [pendingVerification, setPendingVerification] = useState(null);
+  const [accountLock, setAccountLock] = useState(null);
+  const [isRecoveringAccount, setIsRecoveringAccount] = useState(false);
+  const [isAdminView, setIsAdminView] = useState(() => isCurrentRouteAdmin());
   const [emailLinkNeedsEmail, setEmailLinkNeedsEmail] = useState(() => {
     if (!auth || typeof window === 'undefined') return false;
     return isSignInWithEmailLink(auth, window.location.href) && !readPendingEmailLink()?.email;
   });
   const [emailLinkError, setEmailLinkError] = useState('');
+
+  useEffect(() => {
+    const syncAdminRoute = () => setIsAdminView(isCurrentRouteAdmin());
+    window.addEventListener('popstate', syncAdminRoute);
+    window.addEventListener('hashchange', syncAdminRoute);
+    return () => {
+      window.removeEventListener('popstate', syncAdminRoute);
+      window.removeEventListener('hashchange', syncAdminRoute);
+    };
+  }, []);
+
+  const evaluateGovernanceLock = useCallback((uid, serverState, email, displayName) => {
+    const localGov = readAccountGovernance(uid);
+    const serverAcc = serverState?.account || null;
+    if (serverAcc) {
+      saveAccountGovernance(uid, serverAcc);
+    }
+    const effectiveStatus = serverState?.status || serverAcc?.status || localGov?.status || 'active';
+    const effectiveAccount = serverAcc || localGov || null;
+
+    if (effectiveStatus === 'pending_deletion' || effectiveStatus === 'suspended' || effectiveStatus === 'purged') {
+      return {
+        uid,
+        email,
+        displayName,
+        status: effectiveStatus,
+        account: effectiveAccount,
+      };
+    }
+    return null;
+  }, []);
 
   const completeGoogleEmailLink = useCallback(async (emailOverride = '') => {
     if (!auth || !isSignInWithEmailLink(auth, window.location.href)) return false;
@@ -97,9 +158,10 @@ function App() {
     try {
       const cred = await signInWithEmailLink(auth, targetEmail, window.location.href);
       const priorProfile = pendingLink?.uid ? readStoredSignupProfile(pendingLink.uid) : null;
+      const mergedName = cred.user.displayName || pendingLink?.fullName || priorProfile?.fullName || '';
       saveUserProfile(cred.user.uid, {
         ...(priorProfile || {}),
-        fullName: cred.user.displayName || pendingLink?.fullName || priorProfile?.fullName,
+        fullName: mergedName,
         email: cred.user.email || targetEmail,
         photoURL: cred.user.photoURL || pendingLink?.photoURL || priorProfile?.photoURL,
       });
@@ -112,13 +174,41 @@ function App() {
       clearPendingEmailLink();
       window.history.replaceState({}, document.title, window.location.pathname);
 
-      const session = buildMemberSession(cred.user, {
-        displayName: cred.user.displayName || pendingLink?.fullName || priorProfile?.fullName,
-        photoURL: cred.user.photoURL || pendingLink?.photoURL || priorProfile?.photoURL,
+      const idToken = await cred.user.getIdToken();
+      const synced = await syncMemberAccount(idToken, {
+        fullName: mergedName,
+        phone: priorProfile?.phone || '',
+        dob: priorProfile?.dob || '',
+        age: priorProfile?.age ?? null,
+        gender: priorProfile?.gender || 'unspecified',
+        authProvider: 'google',
+        verified: true,
+        verifiedMethod: 'google_link',
       });
+
+      const lock = evaluateGovernanceLock(
+        cred.user.uid,
+        synced ? { status: synced.account?.status || 'active', account: synced.account } : null,
+        cred.user.email || targetEmail,
+        mergedName
+      );
+
       setEmailLinkNeedsEmail(false);
       setEmailLinkError('');
       setPendingVerification(null);
+
+      if (lock) {
+        setAccountLock(lock);
+        setUserSession(null);
+        setIsLoggedIn(false);
+        return true;
+      }
+
+      const session = buildMemberSession(cred.user, {
+        displayName: mergedName,
+        photoURL: cred.user.photoURL || pendingLink?.photoURL || priorProfile?.photoURL,
+      });
+      setAccountLock(null);
       setUserSession(session);
       setIsLoggedIn(true);
       return true;
@@ -129,7 +219,7 @@ function App() {
       window.history.replaceState({}, document.title, window.location.pathname);
       return false;
     }
-  }, []);
+  }, [evaluateGovernanceLock]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', isDarkMode ? 'dark' : 'light');
@@ -154,15 +244,59 @@ function App() {
       }
     }
 
-    const unsubscribe = onAuthStateChanged(auth, (user) => {
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
       if (user) {
+        let serverState;
+        try {
+          const idToken = await user.getIdToken();
+          serverState = await fetchMemberAccountStatus(idToken);
+        } catch {
+          serverState = null;
+        }
+
+        const serverAcc = serverState?.account || null;
+        if (serverAcc) {
+          saveUserProfile(user.uid, {
+            fullName: serverAcc.full_name,
+            phone: serverAcc.phone,
+            dob: serverAcc.dob,
+            age: serverAcc.age,
+            gender: serverAcc.gender,
+            email: serverAcc.email || user.email,
+          });
+          if (serverAcc.verified && !readVerificationState(user.uid)?.verified) {
+            saveVerificationState(user.uid, {
+              verified: true,
+              method: serverAcc.verified_method || 'supabase',
+              email: user.email,
+              verifiedAt: Date.now(),
+            });
+          }
+        }
+
+        const memberSummary = buildMemberSession(user);
+        const lock = evaluateGovernanceLock(
+          user.uid,
+          serverState,
+          user.email || memberSummary.email,
+          memberSummary.displayName
+        );
+        if (lock) {
+          setIsLoggedIn(false);
+          setUserSession(null);
+          setPendingVerification(null);
+          setAccountLock(lock);
+          setIsAuthReady(true);
+          return;
+        }
+
+        setAccountLock(null);
         const verification = readVerificationState(user.uid);
         if (verification?.verified === true) {
           setPendingVerification(null);
           setUserSession((prev) => buildMemberSession(user, prev?.uid === user.uid ? prev : {}));
           setIsLoggedIn(true);
         } else {
-          const memberSummary = buildMemberSession(user);
           const mode = isGoogleProviderUser(user) ? 'google_link' : 'email_otp';
           setIsLoggedIn(false);
           setUserSession(null);
@@ -179,6 +313,7 @@ function App() {
           });
         }
       } else {
+        setAccountLock(null);
         setPendingVerification(null);
         setUserSession((prev) => {
           if (prev?.isGuest) return prev;
@@ -189,7 +324,224 @@ function App() {
       setIsAuthReady(true);
     });
     return () => unsubscribe();
-  }, [completeGoogleEmailLink]);
+  }, [completeGoogleEmailLink, evaluateGovernanceLock]);
+
+  const handleRecoverFromLock = async () => {
+    if (!accountLock?.uid) return;
+    setIsRecoveringAccount(true);
+    try {
+      if (auth?.currentUser) {
+        const idToken = await auth.currentUser.getIdToken();
+        try {
+          await recoverMemberAccount(idToken);
+        } catch (err) {
+          if (err?.status === 410 || err?.status === 403) {
+            toast(err.message, 'error');
+            setIsRecoveringAccount(false);
+            return;
+          }
+          // Offline fallback when Supabase isn't configured locally
+          if (err?.status !== 503) {
+            toast(err.message || 'Recovery failed', 'error');
+            setIsRecoveringAccount(false);
+            return;
+          }
+        }
+      }
+
+      saveAccountGovernance(accountLock.uid, { status: 'active' });
+      setAccountLock(null);
+      if (auth?.currentUser) {
+        const verification = readVerificationState(auth.currentUser.uid);
+        if (verification?.verified) {
+          setUserSession(buildMemberSession(auth.currentUser));
+          setIsLoggedIn(true);
+        }
+      }
+      toast('Account recovered');
+    } finally {
+      setIsRecoveringAccount(false);
+    }
+  };
+
+  const handleLockSignOut = async () => {
+    setAccountLock(null);
+    setPendingVerification(null);
+    setIsLoggedIn(false);
+    setUserSession(null);
+    if (auth) {
+      try {
+        await signOut(auth);
+      } catch {
+        // ignore sign out error
+      }
+    }
+  };
+
+  if (isAdminView) {
+    return (
+      <>
+        <Analytics />
+        <ToastHost />
+        <Suspense
+          fallback={
+            <div style={{ position: 'fixed', inset: 0, display: 'grid', placeItems: 'center', background: 'var(--bg-page)', color: 'var(--accent)' }}>
+              <Loader2 size={28} strokeWidth={1.5} className="hc-spin" />
+            </div>
+          }
+        >
+          <AdminConsole isDarkMode={isDarkMode} setIsDarkMode={handleToggleTheme} />
+        </Suspense>
+      </>
+    );
+  }
+
+  if (accountLock) {
+    const isPendingDel = accountLock.status === 'pending_deletion';
+    const isSuspended = accountLock.status === 'suspended';
+    const daysLeft = accountLock.account?.days_remaining || computeDaysRemaining(accountLock.account?.scheduled_purge_at) || 14;
+    const purgeDate = accountLock.account?.scheduled_purge_at
+      ? new Date(accountLock.account.scheduled_purge_at).toISOString().split('T')[0]
+      : '';
+
+    return (
+      <>
+        <Analytics />
+        <ToastHost />
+        <div
+          style={{
+            minHeight: '100vh',
+            background: 'var(--bg-page)',
+            color: 'var(--text-primary)',
+            display: 'grid',
+            placeItems: 'center',
+            padding: 24,
+          }}
+        >
+          <div
+            style={{
+              width: '100%',
+              maxWidth: 440,
+              background: 'var(--bg-card)',
+              border: '1px solid var(--border-strong)',
+              borderRadius: 16,
+              padding: 32,
+              boxShadow: 'var(--shadow-float)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 20 }}>
+              <BrandMark size={28} />
+              <span style={{ fontSize: 16, fontWeight: 600 }}>HealthCatch AI</span>
+            </div>
+
+            <div
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                padding: '4px 10px',
+                borderRadius: 6,
+                background: isPendingDel ? 'var(--bg-raised)' : 'var(--negative-soft)',
+                color: isPendingDel ? 'var(--accent)' : 'var(--negative)',
+                fontSize: 12,
+                marginBottom: 16,
+              }}
+              className="mono"
+            >
+              {isPendingDel ? <Clock size={14} strokeWidth={1.5} /> : <ShieldAlert size={14} strokeWidth={1.5} />}
+              <span>
+                {isPendingDel ? '14-day deletion cooldown' : isSuspended ? 'Account suspended' : 'Account purged'}
+              </span>
+            </div>
+
+            <h2 style={{ fontSize: 22, fontWeight: 500, margin: '0 0 8px' }}>
+              {isPendingDel
+                ? 'Account scheduled for deletion'
+                : isSuspended
+                ? 'Workspace access suspended'
+                : 'Account permanently purged'}
+            </h2>
+            <p style={{ fontSize: 13, color: 'var(--text-secondary)', margin: '0 0 20px', lineHeight: 1.55 }}>
+              {isPendingDel
+                ? `Signed in as ${accountLock.email}. Dashboard access is locked during the 14-day recovery cooldown. Recover your account before ${purgeDate || 'expiry'} to restore full access.`
+                : isSuspended
+                ? `Access for ${accountLock.email} has been paused by an administrator.${accountLock.account?.deletion_reason ? ` Reason: ${accountLock.account.deletion_reason}` : ''}`
+                : 'The 14-day recovery window for this account elapsed and profile data has been permanently erased.'}
+            </p>
+
+            {isPendingDel && (
+              <div
+                style={{
+                  background: 'var(--bg-raised)',
+                  border: '1px solid var(--border-hairline)',
+                  borderRadius: 10,
+                  padding: 16,
+                  marginBottom: 20,
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                }}
+              >
+                <span style={{ fontSize: 13, color: 'var(--text-secondary)' }}>Recovery window left</span>
+                <span className="mono tabular" style={{ fontSize: 15, fontWeight: 500, color: 'var(--accent)' }}>
+                  {daysLeft} {daysLeft === 1 ? 'day' : 'days'}
+                </span>
+              </div>
+            )}
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {isPendingDel && (
+                <button
+                  type="button"
+                  disabled={isRecoveringAccount}
+                  onClick={handleRecoverFromLock}
+                  style={{
+                    width: '100%',
+                    height: 44,
+                    borderRadius: 8,
+                    border: 'none',
+                    background: isDarkMode ? '#eef1ef' : 'var(--accent)',
+                    color: isDarkMode ? '#151817' : '#ffffff',
+                    fontSize: 14,
+                    fontWeight: 500,
+                    cursor: isRecoveringAccount ? 'wait' : 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 8,
+                  }}
+                >
+                  <RotateCcw size={15} strokeWidth={1.5} />
+                  <span>{isRecoveringAccount ? 'Restoring account...' : 'Recover my account'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleLockSignOut}
+                style={{
+                  width: '100%',
+                  height: 40,
+                  borderRadius: 8,
+                  border: '1px solid var(--border-strong)',
+                  background: 'transparent',
+                  color: 'var(--text-secondary)',
+                  fontSize: 13,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 8,
+                }}
+              >
+                <LogOut size={14} strokeWidth={1.5} />
+                <span>Sign out</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </>
+    );
+  }
 
   if (!isAuthReady) {
     return (
@@ -241,6 +593,18 @@ function App() {
               }}
               onLogin={(session) => {
                 if (!session?.uid) return;
+                const localLock = readAccountGovernance(session.uid);
+                if (localLock && localLock.status !== 'active') {
+                  setAccountLock({
+                    uid: session.uid,
+                    email: session.email,
+                    displayName: session.displayName,
+                    status: localLock.status,
+                    account: localLock,
+                  });
+                  setIsLoggedIn(false);
+                  return;
+                }
                 const verification = readVerificationState(session.uid);
                 if (!verification?.verified) return;
                 const hydrated = auth?.currentUser
@@ -296,6 +660,21 @@ function App() {
                 userSession={userSession}
                 onUpdateSession={(updates) => {
                   setUserSession((prev) => (prev ? { ...prev, ...updates } : prev));
+                }}
+                onAccountScheduledForDeletion={(accountData) => {
+                  const lockUid = userSession?.uid || auth?.currentUser?.uid;
+                  if (lockUid) {
+                    saveAccountGovernance(lockUid, accountData);
+                  }
+                  setIsLoggedIn(false);
+                  setUserSession(null);
+                  setAccountLock({
+                    uid: lockUid,
+                    email: accountData?.email || userSession?.email || '',
+                    displayName: accountData?.full_name || userSession?.displayName || '',
+                    status: accountData?.status || 'pending_deletion',
+                    account: accountData,
+                  });
                 }}
                 onLogout={() => {
                   setIsLoggedIn(false);

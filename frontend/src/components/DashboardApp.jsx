@@ -16,6 +16,8 @@ import {
   fetchApiHealth,
   computeMetricsFallback,
   computeTriageFallback,
+  syncMemberAccount,
+  requestMemberAccountDeletion,
 } from '../utils/api';
 import {
   usePersistentState,
@@ -136,7 +138,14 @@ const INITIAL_POST_COMMENTS = {
   ],
 };
 
-export default function DashboardApp({ userSession, onUpdateSession, onLogout, isDarkMode, setIsDarkMode }) {
+export default function DashboardApp({
+  userSession,
+  onUpdateSession,
+  onAccountScheduledForDeletion,
+  onLogout,
+  isDarkMode,
+  setIsDarkMode,
+}) {
   const viewportWidth = useViewportWidth();
   const isMobile = viewportWidth < 768;
   const isTablet = viewportWidth >= 768 && viewportWidth < 1024;
@@ -531,6 +540,15 @@ export default function DashboardApp({ userSession, onUpdateSession, onLogout, i
       if (auth?.currentUser) {
         try {
           await updateProfile(auth.currentUser, { displayName: cleanName });
+          const idToken = await auth.currentUser.getIdToken();
+          await syncMemberAccount(idToken, {
+            fullName: cleanName,
+            phone: userEmergencyContact.trim(),
+            dob: storedSignup?.dob || '',
+            age: cleanAge,
+            gender: metricsGender,
+            verified: true,
+          });
         } catch {
           // ignore network errors when offline
         }
@@ -550,6 +568,68 @@ export default function DashboardApp({ userSession, onUpdateSession, onLogout, i
     }
 
     toast('Preferences saved');
+  };
+
+  // Account deletion (14-day recovery cooldown)
+  const [deletePanelOpen, setDeletePanelOpen] = useState(false);
+  const [deleteReason, setDeleteReason] = useState('');
+  const [deleteConfirmInput, setDeleteConfirmInput] = useState('');
+  const [isSchedulingDelete, setIsSchedulingDelete] = useState(false);
+
+  const handleScheduleAccountDeletion = async () => {
+    if (userSession?.isGuest || !auth?.currentUser) {
+      toast('Sign in with a verified member account to delete an account', 'error');
+      return;
+    }
+    if (deleteConfirmInput.trim().toUpperCase() !== 'DELETE') {
+      toast('Type DELETE to confirm scheduling account removal', 'error');
+      return;
+    }
+
+    setIsSchedulingDelete(true);
+    try {
+      const idToken = await auth.currentUser.getIdToken();
+      let accountRecord = null;
+      try {
+        const res = await requestMemberAccountDeletion(idToken, deleteReason.trim());
+        accountRecord = res?.account || null;
+      } catch (err) {
+        if (err?.status === 503) {
+          const now = new Date();
+          const purgeAt = new Date(now.getTime() + 14 * 86400000);
+          accountRecord = {
+            uid: activeUid,
+            email: userEmail,
+            full_name: userName,
+            status: 'pending_deletion',
+            deletion_requested_at: now.toISOString(),
+            scheduled_purge_at: purgeAt.toISOString(),
+            days_remaining: 14,
+            deletion_reason: deleteReason.trim(),
+          };
+        } else {
+          throw err;
+        }
+      }
+
+      toast('Account scheduled for deletion (14-day recovery window started)');
+      if (onAccountScheduledForDeletion) {
+        onAccountScheduledForDeletion(
+          accountRecord || {
+            uid: activeUid,
+            email: userEmail,
+            full_name: userName,
+            status: 'pending_deletion',
+            scheduled_purge_at: new Date(Date.now() + 14 * 86400000).toISOString(),
+            days_remaining: 14,
+          }
+        );
+      }
+    } catch (err) {
+      toast(err.message || 'Could not schedule deletion', 'error');
+    } finally {
+      setIsSchedulingDelete(false);
+    }
   };
 
   // Modals
@@ -3739,6 +3819,107 @@ export default function DashboardApp({ userSession, onUpdateSession, onLogout, i
                         <span>{isDarkMode ? 'Switch to light theme' : 'Switch to dark theme'}</span>
                       </button>
                     </div>
+                  </Card>
+
+                  <Card style={{ marginTop: 16 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 16, flexWrap: 'wrap' }}>
+                      <div style={{ maxWidth: 480 }}>
+                        <h3 style={{ fontSize: 16, fontWeight: 500, margin: '0 0 6px', color: 'var(--text-primary)' }}>
+                          Account deletion
+                        </h3>
+                        <p style={{ fontSize: 13, color: 'var(--text-secondary)', margin: 0, lineHeight: 1.55 }}>
+                          Requesting deletion immediately locks workspace access and opens a 14-day recovery cooldown. Sign back in any time during those 14 days to cancel deletion and restore your account.
+                        </p>
+                      </div>
+                      {!deletePanelOpen && (
+                        <button
+                          type="button"
+                          disabled={Boolean(userSession?.isGuest)}
+                          onClick={() => setDeletePanelOpen(true)}
+                          style={{
+                            ...btnSecondary,
+                            color: 'var(--negative)',
+                            borderColor: 'var(--negative)',
+                            opacity: userSession?.isGuest ? 0.45 : 1,
+                            cursor: userSession?.isGuest ? 'not-allowed' : 'pointer',
+                          }}
+                        >
+                          <Trash2 size={15} strokeWidth={1.5} />
+                          <span>Delete account</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {userSession?.isGuest && (
+                      <p className="mono" style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 12, marginBottom: 0 }}>
+                        Account deletion is only available for signed-in member accounts.
+                      </p>
+                    )}
+
+                    {deletePanelOpen && !userSession?.isGuest && (
+                      <div
+                        style={{
+                          marginTop: 16,
+                          paddingTop: 16,
+                          borderTop: '1px solid var(--border-hairline)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 12,
+                        }}
+                      >
+                        <div>
+                          <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>
+                            Reason (optional)
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="Taking a break or switching accounts"
+                            value={deleteReason}
+                            onChange={(e) => setDeleteReason(e.target.value)}
+                            style={inputBase}
+                          />
+                        </div>
+                        <div>
+                          <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>
+                            Type <span className="mono">DELETE</span> to start the 14-day deletion cooldown
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="DELETE"
+                            value={deleteConfirmInput}
+                            onChange={(e) => setDeleteConfirmInput(e.target.value)}
+                            style={inputBase}
+                          />
+                        </div>
+                        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            disabled={isSchedulingDelete || deleteConfirmInput.trim().toUpperCase() !== 'DELETE'}
+                            onClick={handleScheduleAccountDeletion}
+                            style={{
+                              ...btnPrimary,
+                              background: 'var(--negative)',
+                              color: '#ffffff',
+                              opacity: isSchedulingDelete || deleteConfirmInput.trim().toUpperCase() !== 'DELETE' ? 0.55 : 1,
+                              cursor: isSchedulingDelete || deleteConfirmInput.trim().toUpperCase() !== 'DELETE' ? 'not-allowed' : 'pointer',
+                            }}
+                          >
+                            {isSchedulingDelete ? 'Scheduling...' : 'Confirm 14-day deletion'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDeletePanelOpen(false);
+                              setDeleteConfirmInput('');
+                              setDeleteReason('');
+                            }}
+                            style={btnSecondary}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </Card>
                 </div>
               </motion.div>

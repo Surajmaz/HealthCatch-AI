@@ -8,8 +8,10 @@ import json
 import mimetypes
 import secrets
 import smtplib
+from datetime import datetime, timezone, timedelta
 from email.message import EmailMessage
 from typing import Optional
+from urllib.parse import quote
 from collections import defaultdict
 from fastapi import FastAPI, UploadFile, File, Form, Request, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -40,6 +42,40 @@ SMTP_PORT = int(os.getenv("SMTP_PORT", "587").strip() or "587")
 SMTP_USER = os.getenv("SMTP_USER", "").strip()
 SMTP_PASS = os.getenv("SMTP_PASS", "").strip()
 SMTP_FROM = os.getenv("SMTP_FROM", SMTP_USER or "no-reply@healthcatch.ai").strip()
+
+SUPABASE_URL = (
+    os.getenv("SUPABASE_URL", "").strip()
+    or os.getenv("NEXT_PUBLIC_SUPABASE_URL", "").strip()
+    or os.getenv("VITE_SUPABASE_URL", "").strip()
+).strip('"').strip("'").rstrip("/")
+SUPABASE_SERVICE_ROLE_KEY = (
+    os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    or os.getenv("SUPABASE_SECRET_KEY", "").strip()
+).strip('"').strip("'")
+FIREBASE_WEB_API_KEY = (
+    os.getenv("FIREBASE_WEB_API_KEY", "").strip()
+    or os.getenv("FIREBASE_API_KEY", "").strip()
+    or os.getenv("VITE_FIREBASE_API_KEY", "").strip()
+).strip('"').strip("'")
+ADMIN_EMAILS = {
+    e.strip().lower() for e in os.getenv("ADMIN_EMAILS", "").split(",") if e.strip()
+}
+ADMIN_PASSKEY = os.getenv("ADMIN_PASSKEY", "").strip().strip('"').strip("'")
+ADMIN_TOKEN_SECRET = (
+    os.getenv("ADMIN_SECRET", "").strip()
+    or (
+        hashlib.sha256(f"hc-admin:{ADMIN_PASSKEY}:{OTP_SECRET}".encode("utf-8")).hexdigest()
+        if ADMIN_PASSKEY
+        else secrets.token_hex(32)
+    )
+)
+CRON_SECRET = os.getenv("CRON_SECRET", "").strip()
+DELETION_COOLDOWN_DAYS = 14
+DELETION_COOLDOWN_SECONDS = DELETION_COOLDOWN_DAYS * 24 * 60 * 60
+ADMIN_SESSION_TTL_SECONDS = 1800
+ADMIN_LOCKOUT_WINDOW_SECONDS = 900
+ADMIN_MAX_FAILED_UNLOCKS = 5
+admin_failed_unlocks = defaultdict(list)
 
 DEFAULT_ORIGINS = [
     "http://localhost:5173",
@@ -237,6 +273,8 @@ async def health_check():
         "uptime_seconds": uptime_seconds,
         "api_key_configured": bool(GEMINI_API_KEY),
         "otp_email_configured": bool(RESEND_API_KEY or (SMTP_HOST and SMTP_USER and SMTP_PASS)),
+        "supabase_configured": bool(SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY),
+        "admin_configured": bool(ADMIN_EMAILS and ADMIN_PASSKEY),
         "primary_model": MODELS_TO_TRY[0] if GEMINI_API_KEY else "offline-clinical-advisor",
         "models_available": [*MODELS_TO_TRY, "offline-clinical-advisor"],
         "rate_limiter_active": True,
@@ -545,18 +583,18 @@ async def chat_with_agent(
 OTP_TTL_SECONDS = 600
 
 
-def _sign_otp_payload(payload_dict: dict) -> str:
+def _sign_otp_payload(payload_dict: dict, secret: str = OTP_SECRET) -> str:
     raw = json.dumps(payload_dict, separators=(",", ":"), sort_keys=True).encode("utf-8")
     b64 = base64.urlsafe_b64encode(raw).decode("utf-8").rstrip("=")
-    sig = hmac.new(OTP_SECRET.encode("utf-8"), b64.encode("utf-8"), hashlib.sha256).hexdigest()
+    sig = hmac.new(secret.encode("utf-8"), b64.encode("utf-8"), hashlib.sha256).hexdigest()
     return f"{b64}.{sig}"
 
 
-def _verify_otp_token_signature(token: str) -> Optional[dict]:
+def _verify_otp_token_signature(token: str, secret: str = OTP_SECRET) -> Optional[dict]:
     if not token or "." not in token:
         return None
     b64, sig = token.split(".", 1)
-    expected_sig = hmac.new(OTP_SECRET.encode("utf-8"), b64.encode("utf-8"), hashlib.sha256).hexdigest()
+    expected_sig = hmac.new(secret.encode("utf-8"), b64.encode("utf-8"), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(sig, expected_sig):
         return None
     padded = b64 + "=" * (-len(b64) % 4)
@@ -701,3 +739,523 @@ async def verify_email_otp(
         raise HTTPException(status_code=400, detail="Incorrect 6-digit verification code.")
 
     return {"verified": True, "email": email_norm, "uid": clean_uid}
+
+
+# ── Supabase Account Governance & Stealth Admin APIs ─────────────────────
+def _supabase_configured() -> bool:
+    return bool(SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY)
+
+
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _parse_iso_utc(raw: Optional[str]) -> Optional[datetime]:
+    if not raw or not isinstance(raw, str):
+        return None
+    try:
+        normalized = raw.replace("Z", "+00:00")
+        dt = datetime.fromisoformat(normalized)
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except Exception:
+        return None
+
+
+def _compute_cooldown_fields(row: Optional[dict]) -> dict:
+    if not row:
+        return {}
+    out = dict(row)
+    purge_dt = _parse_iso_utc(row.get("scheduled_purge_at"))
+    if row.get("status") == "pending_deletion" and purge_dt:
+        remaining_sec = max(0, int((purge_dt - _now_utc()).total_seconds()))
+        out["seconds_remaining"] = remaining_sec
+        out["days_remaining"] = max(1, (remaining_sec + 86399) // 86400) if remaining_sec > 0 else 0
+    else:
+        out["seconds_remaining"] = 0
+        out["days_remaining"] = 0
+    return out
+
+
+def _supabase_request(
+    method: str,
+    path: str,
+    json_body=None,
+    prefer: str = "return=representation",
+):
+    if not _supabase_configured():
+        raise HTTPException(
+            status_code=503,
+            detail="Supabase is not connected on the backend. Connect Supabase in Vercel and set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.",
+        )
+
+    url = f"{SUPABASE_URL}/rest/v1/{path}"
+    headers = {
+        "apikey": SUPABASE_SERVICE_ROLE_KEY,
+        "Authorization": f"Bearer {SUPABASE_SERVICE_ROLE_KEY}",
+        "Content-Type": "application/json",
+        "Prefer": prefer,
+    }
+    resp = requests.request(method, url, headers=headers, json=json_body, timeout=10)
+    if resp.status_code >= 400:
+        err_text = resp.text[:300]
+        if "PGRST205" in err_text or "Could not find the table" in err_text:
+            raise HTTPException(
+                status_code=503,
+                detail="Supabase table hc_accounts not found. Run supabase/schema.sql in the Supabase SQL Editor.",
+            )
+        raise HTTPException(status_code=502, detail=f"Supabase request error ({resp.status_code}): {err_text}")
+
+    if not resp.text.strip():
+        return None
+    return resp.json()
+
+
+def _verify_firebase_token_sync(id_token: str) -> dict:
+    if not FIREBASE_WEB_API_KEY:
+        raise HTTPException(
+            status_code=503,
+            detail="Server Firebase Web API key not configured. Set VITE_FIREBASE_API_KEY or FIREBASE_WEB_API_KEY.",
+        )
+
+    resp = requests.post(
+        f"https://identitytoolkit.googleapis.com/v1/accounts:lookup?key={FIREBASE_WEB_API_KEY}",
+        json={"idToken": id_token},
+        timeout=10,
+    )
+    if resp.status_code >= 400:
+        raise HTTPException(status_code=401, detail="Invalid or expired Firebase authentication session.")
+
+    users = resp.json().get("users") or []
+    if not users:
+        raise HTTPException(status_code=401, detail="Authenticated user not found.")
+
+    user = users[0]
+    if user.get("disabled"):
+        raise HTTPException(status_code=403, detail="This account has been disabled.")
+
+    providers = [p.get("providerId") for p in user.get("providerUserInfo", []) if p.get("providerId")]
+    return {
+        "uid": user.get("localId", ""),
+        "email": (user.get("email") or "").strip().lower(),
+        "display_name": (user.get("displayName") or "").strip(),
+        "email_verified": bool(user.get("emailVerified")),
+        "providers": providers,
+    }
+
+
+async def _require_firebase_user(request: Request) -> dict:
+    auth_header = request.headers.get("authorization", "").strip()
+    if not auth_header.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Missing Firebase bearer token.")
+    id_token = auth_header[7:].strip()
+    if not id_token:
+        raise HTTPException(status_code=401, detail="Empty Firebase bearer token.")
+    return await asyncio.to_thread(_verify_firebase_token_sync, id_token)
+
+
+def _purge_account_row_sync(uid: str, reason: str = "14-day cooldown expired") -> Optional[dict]:
+    now_iso = _now_utc().isoformat()
+    safe_hash = hashlib.sha256(uid.encode("utf-8")).hexdigest()[:12]
+    payload = {
+        "status": "purged",
+        "email": f"purged+{safe_hash}@deleted.local",
+        "full_name": "Purged account",
+        "phone": "",
+        "dob": "",
+        "age": None,
+        "deletion_reason": reason[:240],
+        "updated_at": now_iso,
+    }
+    rows = _supabase_request("PATCH", f"hc_accounts?uid=eq.{quote(uid)}", json_body=payload)
+    return rows[0] if isinstance(rows, list) and rows else payload
+
+
+def _sweep_expired_deletions_sync() -> int:
+    if not _supabase_configured():
+        return 0
+    now_iso = _now_utc().isoformat()
+    expired = _supabase_request(
+        "GET",
+        f"hc_accounts?status=eq.pending_deletion&scheduled_purge_at=lte.{quote(now_iso)}&select=uid",
+    )
+    if not isinstance(expired, list) or not expired:
+        return 0
+
+    count = 0
+    for row in expired:
+        row_uid = row.get("uid")
+        if row_uid:
+            _purge_account_row_sync(row_uid, "14-day recovery window expired")
+            count += 1
+    return count
+
+
+def _fetch_account_row_sync(uid: str) -> Optional[dict]:
+    rows = _supabase_request("GET", f"hc_accounts?uid=eq.{quote(uid)}&limit=1")
+    if not isinstance(rows, list) or not rows:
+        return None
+    row = rows[0]
+    purge_dt = _parse_iso_utc(row.get("scheduled_purge_at"))
+    if row.get("status") == "pending_deletion" and purge_dt and _now_utc() >= purge_dt:
+        purged = _purge_account_row_sync(uid, "14-day recovery window expired")
+        return _compute_cooldown_fields(purged)
+    return _compute_cooldown_fields(row)
+
+
+@app.post("/api/account/sync")
+@app.post("/account/sync")
+async def sync_account_profile(
+    request: Request,
+    full_name: str = Form(""),
+    phone: str = Form(""),
+    dob: str = Form(""),
+    age: str = Form(""),
+    gender: str = Form("unspecified"),
+    auth_provider: str = Form("password"),
+    verified: str = Form("false"),
+    verified_method: str = Form(""),
+):
+    """Synchronizes verified member metadata to Supabase without overwriting lock/deletion status."""
+    caller = await _require_firebase_user(request)
+    if not _supabase_configured():
+        return {"supabase_configured": False, "status": "active"}
+
+    def _sync():
+        uid = caller["uid"]
+        existing = _fetch_account_row_sync(uid)
+        now_iso = _now_utc().isoformat()
+
+        parsed_age = None
+        if age.strip().isdigit():
+            val = int(age.strip())
+            if 1 <= val <= 115:
+                parsed_age = val
+
+        is_verified = verified.strip().lower() in ("true", "1", "yes")
+        if existing and existing.get("status") == "purged":
+            return {"supabase_configured": True, "account": existing}
+
+        merged_verified = bool(existing.get("verified")) if existing else False
+        merged_method = (existing.get("verified_method") or "") if existing else ""
+        if is_verified:
+            merged_verified = True
+            if verified_method.strip():
+                merged_method = verified_method.strip()
+
+        record = {
+            "uid": uid,
+            "email": caller["email"] or (existing or {}).get("email", ""),
+            "full_name": full_name.strip() or (existing or {}).get("full_name") or caller["display_name"],
+            "phone": phone.strip() or (existing or {}).get("phone", ""),
+            "dob": dob.strip() or (existing or {}).get("dob", ""),
+            "age": parsed_age if parsed_age is not None else (existing or {}).get("age"),
+            "gender": (gender.strip() or (existing or {}).get("gender", "unspecified")),
+            "auth_provider": auth_provider.strip() or (existing or {}).get("auth_provider", "password"),
+            "verified": merged_verified,
+            "verified_method": merged_method,
+            "status": (existing or {}).get("status", "active"),
+            "deletion_requested_at": (existing or {}).get("deletion_requested_at"),
+            "scheduled_purge_at": (existing or {}).get("scheduled_purge_at"),
+            "deletion_reason": (existing or {}).get("deletion_reason", ""),
+            "last_seen_at": now_iso,
+            "updated_at": now_iso,
+        }
+        rows = _supabase_request(
+            "POST",
+            "hc_accounts?on_conflict=uid",
+            json_body=record,
+            prefer="resolution=merge-duplicates,return=representation",
+        )
+        saved = rows[0] if isinstance(rows, list) and rows else record
+        return {"supabase_configured": True, "account": _compute_cooldown_fields(saved)}
+
+    return await asyncio.to_thread(_sync)
+
+
+@app.get("/api/account/status")
+@app.get("/account/status")
+async def get_account_status(request: Request):
+    """Returns live account governance state (active, 14-day cooldown, suspended, or purged)."""
+    caller = await _require_firebase_user(request)
+    if not _supabase_configured():
+        return {"supabase_configured": False, "status": "active"}
+
+    def _check():
+        row = _fetch_account_row_sync(caller["uid"])
+        return {
+            "supabase_configured": True,
+            "status": row.get("status", "active") if row else "active",
+            "account": row,
+        }
+
+    return await asyncio.to_thread(_check)
+
+
+@app.post("/api/account/request-deletion")
+@app.post("/account/request-deletion")
+async def request_account_deletion(
+    request: Request,
+    reason: str = Form(""),
+):
+    """Places account into a 14-day deletion recovery cooldown before permanent purge."""
+    caller = await _require_firebase_user(request)
+    if not _supabase_configured():
+        raise HTTPException(
+            status_code=503,
+            detail="Supabase database is required for account deletion lifecycle tracking.",
+        )
+
+    def _schedule():
+        uid = caller["uid"]
+        existing = _fetch_account_row_sync(uid)
+        if existing and existing.get("status") == "purged":
+            raise HTTPException(status_code=410, detail="Account has already been purged.")
+        if existing and existing.get("status") == "suspended":
+            raise HTTPException(status_code=403, detail="Suspended accounts must contact support before changes.")
+
+        now = _now_utc()
+        purge_at = now + timedelta(days=DELETION_COOLDOWN_DAYS)
+        payload = {
+            "uid": uid,
+            "email": caller["email"] or (existing or {}).get("email", ""),
+            "full_name": (existing or {}).get("full_name") or caller["display_name"],
+            "status": "pending_deletion",
+            "deletion_requested_at": now.isoformat(),
+            "scheduled_purge_at": purge_at.isoformat(),
+            "deletion_reason": reason.strip()[:240],
+            "updated_at": now.isoformat(),
+        }
+        rows = _supabase_request(
+            "POST",
+            "hc_accounts?on_conflict=uid",
+            json_body=payload,
+            prefer="resolution=merge-duplicates,return=representation",
+        )
+        saved = rows[0] if isinstance(rows, list) and rows else payload
+        return {"scheduled": True, "account": _compute_cooldown_fields(saved)}
+
+    return await asyncio.to_thread(_schedule)
+
+
+@app.post("/api/account/recover")
+@app.post("/account/recover")
+async def recover_account_from_deletion(request: Request):
+    """Cancels a 14-day pending deletion and restores active member access if window hasn't expired."""
+    caller = await _require_firebase_user(request)
+    if not _supabase_configured():
+        raise HTTPException(status_code=503, detail="Supabase is not connected on the backend.")
+
+    def _recover():
+        uid = caller["uid"]
+        existing = _fetch_account_row_sync(uid)
+        if not existing:
+            return {"recovered": True, "status": "active", "account": None}
+
+        if existing.get("status") == "purged":
+            raise HTTPException(status_code=410, detail="14-day recovery period expired; account was permanently purged.")
+        if existing.get("status") == "suspended":
+            raise HTTPException(status_code=403, detail="Suspended accounts cannot self-recover. Contact an administrator.")
+
+        now_iso = _now_utc().isoformat()
+        rows = _supabase_request(
+            "PATCH",
+            f"hc_accounts?uid=eq.{quote(uid)}",
+            json_body={
+                "status": "active",
+                "deletion_requested_at": None,
+                "scheduled_purge_at": None,
+                "deletion_reason": "",
+                "updated_at": now_iso,
+            },
+        )
+        saved = rows[0] if isinstance(rows, list) and rows else existing
+        return {"recovered": True, "account": _compute_cooldown_fields(saved)}
+
+    return await asyncio.to_thread(_recover)
+
+
+def _require_admin_config():
+    if not ADMIN_EMAILS or not ADMIN_PASSKEY:
+        raise HTTPException(
+            status_code=503,
+            detail="Admin access is disabled on the server. Configure ADMIN_EMAILS and ADMIN_PASSKEY.",
+        )
+
+
+def _record_admin_failure(client_ip: str):
+    now = time.time()
+    recent = [ts for ts in admin_failed_unlocks[client_ip] if now - ts < ADMIN_LOCKOUT_WINDOW_SECONDS]
+    recent.append(now)
+    admin_failed_unlocks[client_ip] = recent
+
+
+async def _require_admin_session(request: Request) -> dict:
+    _require_admin_config()
+    caller = await _require_firebase_user(request)
+    if not caller["email"] or caller["email"] not in ADMIN_EMAILS:
+        raise HTTPException(status_code=403, detail="Access denied.")
+
+    admin_token = request.headers.get("x-admin-session", "").strip()
+    payload = _verify_otp_token_signature(admin_token, secret=ADMIN_TOKEN_SECRET)
+    if (
+        not payload
+        or payload.get("role") != "admin"
+        or payload.get("sub") != caller["uid"]
+        or payload.get("email") != caller["email"]
+        or int(time.time()) > int(payload.get("exp", 0))
+    ):
+        raise HTTPException(status_code=403, detail="Admin session missing or expired.")
+    return caller
+
+
+@app.post("/api/admin/unlock")
+@app.post("/admin/unlock")
+async def unlock_admin_console(
+    request: Request,
+    passkey: str = Form(...),
+):
+    """Dual-factor admin gate: verified Firebase admin email + server passkey + lockout protection."""
+    _require_admin_config()
+    if not _supabase_configured():
+        raise HTTPException(status_code=503, detail="Supabase connection is required for the Admin Console.")
+
+    ip = _client_ip(request)
+    now = time.time()
+    admin_failed_unlocks[ip] = [ts for ts in admin_failed_unlocks[ip] if now - ts < ADMIN_LOCKOUT_WINDOW_SECONDS]
+    if len(admin_failed_unlocks[ip]) >= ADMIN_MAX_FAILED_UNLOCKS:
+        raise HTTPException(status_code=429, detail="Too many failed unlock attempts. Try again in 15 minutes.")
+
+    caller = await _require_firebase_user(request)
+    if not caller["email"] or caller["email"] not in ADMIN_EMAILS:
+        _record_admin_failure(ip)
+        raise HTTPException(status_code=403, detail="Access denied.")
+
+    if not hmac.compare_digest(passkey.strip(), ADMIN_PASSKEY):
+        _record_admin_failure(ip)
+        raise HTTPException(status_code=403, detail="Access denied.")
+
+    admin_failed_unlocks.pop(ip, None)
+    token = _sign_otp_payload(
+        {
+            "role": "admin",
+            "sub": caller["uid"],
+            "email": caller["email"],
+            "exp": int(now) + ADMIN_SESSION_TTL_SECONDS,
+            "nonce": secrets.token_hex(8),
+        },
+        secret=ADMIN_TOKEN_SECRET,
+    )
+    return {
+        "unlocked": True,
+        "admin_token": token,
+        "expires_in_seconds": ADMIN_SESSION_TTL_SECONDS,
+        "email": caller["email"],
+    }
+
+
+@app.get("/api/admin/accounts")
+@app.get("/admin/accounts")
+async def admin_list_accounts(request: Request):
+    """Returns all Supabase member accounts and governance summary for authenticated admins."""
+    await _require_admin_session(request)
+
+    def _list():
+        purged_now = _sweep_expired_deletions_sync()
+        rows = _supabase_request("GET", "hc_accounts?order=updated_at.desc&limit=500") or []
+        accounts = [_compute_cooldown_fields(r) for r in rows]
+        counts = {"total": len(accounts), "active": 0, "pending_deletion": 0, "suspended": 0, "purged": 0}
+        for acc in accounts:
+            st = acc.get("status", "active")
+            if st in counts:
+                counts[st] += 1
+        return {"accounts": accounts, "counts": counts, "auto_purged_now": purged_now}
+
+    return await asyncio.to_thread(_list)
+
+
+@app.post("/api/admin/accounts/{target_uid}/action")
+@app.post("/admin/accounts/{target_uid}/action")
+async def admin_account_action(
+    target_uid: str,
+    request: Request,
+    action: str = Form(...),
+    reason: str = Form(""),
+):
+    """Executes administrative account actions (restore, activate, suspend, verify, schedule_delete, purge_now)."""
+    admin = await _require_admin_session(request)
+    clean_uid = target_uid.strip()
+    clean_action = action.strip().lower()
+    if not clean_uid:
+        raise HTTPException(status_code=400, detail="Target account UID is required.")
+
+    if clean_uid == admin["uid"] and clean_action in ("suspend", "schedule_delete", "purge_now"):
+        raise HTTPException(status_code=400, detail="Cannot lock or purge the active admin account.")
+
+    def _apply():
+        now = _now_utc()
+        now_iso = now.isoformat()
+        if clean_action in ("restore", "activate"):
+            patch = {
+                "status": "active",
+                "deletion_requested_at": None,
+                "scheduled_purge_at": None,
+                "deletion_reason": "",
+                "updated_at": now_iso,
+            }
+        elif clean_action == "suspend":
+            patch = {
+                "status": "suspended",
+                "deletion_reason": reason.strip()[:240] or "Suspended by administrator",
+                "updated_at": now_iso,
+            }
+        elif clean_action == "verify":
+            patch = {"verified": True, "verified_method": "admin_override", "updated_at": now_iso}
+        elif clean_action == "schedule_delete":
+            patch = {
+                "status": "pending_deletion",
+                "deletion_requested_at": now_iso,
+                "scheduled_purge_at": (now + timedelta(days=DELETION_COOLDOWN_DAYS)).isoformat(),
+                "deletion_reason": reason.strip()[:240] or "Scheduled by administrator",
+                "updated_at": now_iso,
+            }
+        elif clean_action == "purge_now":
+            updated = _purge_account_row_sync(clean_uid, reason.strip() or "Purged immediately by administrator")
+            return {"updated": True, "account": _compute_cooldown_fields(updated)}
+        else:
+            raise HTTPException(status_code=400, detail="Unsupported admin action.")
+
+        rows = _supabase_request("PATCH", f"hc_accounts?uid=eq.{quote(clean_uid)}", json_body=patch)
+        if not rows:
+            raise HTTPException(status_code=404, detail="Target account not found.")
+        return {"updated": True, "account": _compute_cooldown_fields(rows[0])}
+
+    return await asyncio.to_thread(_apply)
+
+
+@app.post("/api/admin/purge-expired")
+@app.post("/admin/purge-expired")
+async def admin_purge_expired(request: Request):
+    """Purges all accounts whose 14-day deletion recovery cooldown has elapsed."""
+    await _require_admin_session(request)
+    count = await asyncio.to_thread(_sweep_expired_deletions_sync)
+    return {"purged_count": count}
+
+
+@app.get("/api/cron/purge-deleted-accounts")
+async def cron_purge_expired_accounts(request: Request):
+    """Scheduled endpoint for Vercel Cron to purge accounts past their 14-day cooldown."""
+    if not CRON_SECRET:
+        raise HTTPException(status_code=503, detail="CRON_SECRET not configured.")
+    auth_header = request.headers.get("authorization", "").strip()
+    expected = f"Bearer {CRON_SECRET}"
+    if not hmac.compare_digest(auth_header, expected):
+        raise HTTPException(status_code=403, detail="Forbidden.")
+    count = await asyncio.to_thread(_sweep_expired_deletions_sync)
+    return {"ok": True, "purged_count": count}

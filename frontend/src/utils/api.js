@@ -97,3 +97,146 @@ export function computeTriageFallback({ description, days, severity, hasFever, h
     home_care_suitable: true,
   };
 }
+
+// ── Account Governance & Stealth Admin APIs (Supabase-backed) ───────────
+async function parseJsonSafe(res) {
+  try {
+    return await res.json();
+  } catch {
+    return {};
+  }
+}
+
+export async function syncMemberAccount(idToken, profile = {}) {
+  if (!idToken) return null;
+  try {
+    const form = new FormData();
+    form.append('full_name', profile.fullName || '');
+    form.append('phone', profile.phone || '');
+    form.append('dob', profile.dob || '');
+    form.append('age', profile.age ? String(profile.age) : '');
+    form.append('gender', profile.gender || 'unspecified');
+    form.append('auth_provider', profile.authProvider || 'password');
+    form.append('verified', profile.verified ? 'true' : 'false');
+    form.append('verified_method', profile.verifiedMethod || '');
+
+    const res = await fetch(apiUrl('/api/account/sync'), {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${idToken}` },
+      body: form,
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchMemberAccountStatus(idToken) {
+  if (!idToken) return null;
+  try {
+    const res = await fetch(apiUrl('/api/account/status'), {
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+export async function requestMemberAccountDeletion(idToken, reason = '') {
+  const form = new FormData();
+  form.append('reason', reason);
+  const res = await fetch(apiUrl('/api/account/request-deletion'), {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${idToken}` },
+    body: form,
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok) {
+    const err = new Error(data.detail || 'Could not schedule account deletion.');
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+export async function recoverMemberAccount(idToken) {
+  const res = await fetch(apiUrl('/api/account/recover'), {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${idToken}` },
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok) {
+    const err = new Error(data.detail || 'Could not recover account.');
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+export async function unlockAdminConsole(idToken, passkey) {
+  const form = new FormData();
+  form.append('passkey', passkey);
+  const res = await fetch(apiUrl('/api/admin/unlock'), {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${idToken}` },
+    body: form,
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok) {
+    throw new Error(data.detail || 'Access denied.');
+  }
+  return data;
+}
+
+export async function fetchAdminAccounts(idToken, adminToken) {
+  const res = await fetch(apiUrl('/api/admin/accounts'), {
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+      'X-Admin-Session': adminToken,
+    },
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok) {
+    const err = new Error(data.detail || 'Could not fetch accounts.');
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+export async function runAdminAccountAction(idToken, adminToken, targetUid, action, reason = '') {
+  const form = new FormData();
+  form.append('action', action);
+  form.append('reason', reason);
+  const res = await fetch(apiUrl(`/api/admin/accounts/${encodeURIComponent(targetUid)}/action`), {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+      'X-Admin-Session': adminToken,
+    },
+    body: form,
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok) {
+    throw new Error(data.detail || 'Action failed.');
+  }
+  return data;
+}
+
+export async function purgeExpiredAdminAccounts(idToken, adminToken) {
+  const res = await fetch(apiUrl('/api/admin/purge-expired'), {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+      'X-Admin-Session': adminToken,
+    },
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok) {
+    throw new Error(data.detail || 'Purge sweep failed.');
+  }
+  return data;
+}

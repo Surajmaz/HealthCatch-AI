@@ -108,6 +108,45 @@ export function saveVerificationState(uid, state) {
   }
 }
 
+export function computeDaysRemaining(scheduledPurgeAt) {
+  if (!scheduledPurgeAt) return 0;
+  const ms = new Date(scheduledPurgeAt).getTime() - Date.now();
+  if (Number.isNaN(ms) || ms <= 0) return 0;
+  return Math.max(1, Math.ceil(ms / 86400000));
+}
+
+export function readAccountGovernance(uid) {
+  if (!uid) return null;
+  try {
+    const raw = localStorage.getItem(`hc_account_status_${uid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed?.status === 'pending_deletion' && parsed.scheduled_purge_at) {
+      const rem = computeDaysRemaining(parsed.scheduled_purge_at);
+      if (rem <= 0) {
+        return { ...parsed, status: 'purged', days_remaining: 0 };
+      }
+      return { ...parsed, days_remaining: rem };
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function saveAccountGovernance(uid, state) {
+  if (!uid) return;
+  try {
+    if (!state || state.status === 'active') {
+      localStorage.removeItem(`hc_account_status_${uid}`);
+      return;
+    }
+    localStorage.setItem(`hc_account_status_${uid}`, JSON.stringify(state));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function writePendingEmailLink(data) {
   try {
     localStorage.setItem(PENDING_EMAIL_LINK_KEY, JSON.stringify(data));

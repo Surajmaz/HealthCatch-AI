@@ -17,7 +17,11 @@ import { auth, provider } from '../firebase';
 import heroDarkUrl from '../assets/hero-dark.webp';
 import heroLightUrl from '../assets/hero-light.webp';
 import { BrandMark, Card, GoogleIcon, InputField, SectionHeader } from './ui';
-import { apiUrl } from '../utils/api';
+import {
+  apiUrl,
+  syncMemberAccount,
+  fetchMemberAccountStatus,
+} from '../utils/api';
 import {
   writePendingSignup,
   clearPendingSignup,
@@ -25,10 +29,27 @@ import {
   readStoredSignupProfile,
   readVerificationState,
   saveVerificationState,
+  saveAccountGovernance,
   writePendingEmailLink,
   calculateAgeFromDob,
 } from '../utils/storage';
 import { toast } from '../utils/toast';
+
+function formatAuthError(error, fallback = 'Authentication failed.') {
+  const code = error?.code || '';
+  const msg = error?.message || '';
+  if (code === 'auth/unauthorized-domain' || msg.includes('auth/unauthorized-domain')) {
+    const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+    return `Domain "${host}" is not authorized in Firebase Auth (auth/unauthorized-domain). Add "${host}" under Firebase Console -> Authentication -> Settings -> Authorized domains, or open your main production Vercel domain instead of a preview URL.`;
+  }
+  if (code === 'auth/popup-blocked') {
+    return 'Browser blocked the sign-in popup. Allow popups or open the guest demo.';
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return 'This sign-in or email-link method is disabled in Firebase Console -> Authentication -> Sign-in method.';
+  }
+  return msg ? msg.replace('Firebase: ', '') : fallback;
+}
 
 function readCachedOtpToken(uid) {
   if (!uid) return '';
@@ -158,7 +179,7 @@ export default function LandingPage({
           { cause: err }
         );
       }
-      throw new Error(err?.message?.replace('Firebase: ', '') || 'Could not send Google verification link.', { cause: err });
+      throw new Error(formatAuthError(err, 'Could not send Google verification link.'), { cause: err });
     }
   };
 
@@ -180,8 +201,39 @@ export default function LandingPage({
         photoURL: cred.user.photoURL || '',
       });
 
+      const idToken = await cred.user.getIdToken();
+      const serverState = await fetchMemberAccountStatus(idToken);
+      if (serverState?.account) {
+        saveAccountGovernance(cred.user.uid, serverState.account);
+        if (serverState.account.verified && !readVerificationState(cred.user.uid)?.verified) {
+          saveVerificationState(cred.user.uid, {
+            verified: true,
+            method: serverState.account.verified_method || 'google_link',
+            email: cred.user.email,
+            verifiedAt: Date.now(),
+          });
+        }
+        if (serverState.status && serverState.status !== 'active') {
+          await syncMemberAccount(idToken, {
+            fullName: existingProfile?.fullName || cred.user.displayName || '',
+            authProvider: 'google',
+          });
+          return;
+        }
+      }
+
       const verifiedState = readVerificationState(cred.user.uid);
       if (verifiedState?.verified === true) {
+        await syncMemberAccount(idToken, {
+          fullName: existingProfile?.fullName || cred.user.displayName || '',
+          phone: existingProfile?.phone || '',
+          dob: existingProfile?.dob || '',
+          age: existingProfile?.age ?? null,
+          gender: existingProfile?.gender || 'unspecified',
+          authProvider: 'google',
+          verified: true,
+          verifiedMethod: verifiedState.method || 'google_link',
+        });
         onLogin({
           uid: cred.user.uid,
           displayName: existingProfile?.fullName || cred.user.displayName,
@@ -195,6 +247,12 @@ export default function LandingPage({
         return;
       }
 
+      await syncMemberAccount(idToken, {
+        fullName: existingProfile?.fullName || cred.user.displayName || '',
+        authProvider: 'google',
+        verified: false,
+      });
+
       const target = {
         uid: cred.user.uid,
         email: cred.user.email,
@@ -207,11 +265,7 @@ export default function LandingPage({
       await sendGoogleVerificationLink(target);
     } catch (error) {
       if (error.code === 'auth/popup-closed-by-user' || error.code === 'auth/cancelled-popup-request') return;
-      if (error.code === 'auth/popup-blocked') {
-        setAuthError('Browser blocked the sign-in popup. Allow popups or open the guest demo.');
-        return;
-      }
-      setAuthError(error.message?.replace('Firebase: ', '') || 'Google verification failed. Please retry.');
+      setAuthError(formatAuthError(error, 'Google verification failed. Please retry.'));
     } finally {
       setIsAuthLoading(false);
     }
@@ -262,6 +316,24 @@ export default function LandingPage({
       }
 
       const stored = readStoredSignupProfile(target.uid);
+      if (auth?.currentUser) {
+        try {
+          const idToken = await auth.currentUser.getIdToken();
+          await syncMemberAccount(idToken, {
+            fullName: stored?.fullName || target.displayName || '',
+            phone: stored?.phone || target.phone || '',
+            dob: stored?.dob || target.dob || '',
+            age: stored?.age ?? target.age ?? calculateAgeFromDob(stored?.dob || target.dob),
+            gender: stored?.gender || target.gender || 'unspecified',
+            authProvider: 'password',
+            verified: true,
+            verifiedMethod: 'email_otp',
+          });
+        } catch {
+          // ignore network errors during optional Supabase sync
+        }
+      }
+
       toast('Email verified');
       onLogin({
         uid: target.uid,
@@ -347,9 +419,35 @@ export default function LandingPage({
         if (!email || !password) throw new Error('Enter both email and password.');
         const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
         const stored = readStoredSignupProfile(cred.user.uid);
-        const verifiedState = readVerificationState(cred.user.uid);
+        const idToken = await cred.user.getIdToken();
+        const serverState = await fetchMemberAccountStatus(idToken);
+        if (serverState?.account) {
+          saveAccountGovernance(cred.user.uid, serverState.account);
+          if (serverState.account.verified && !readVerificationState(cred.user.uid)?.verified) {
+            saveVerificationState(cred.user.uid, {
+              verified: true,
+              method: serverState.account.verified_method || 'email_otp',
+              email: cred.user.email,
+              verifiedAt: Date.now(),
+            });
+          }
+          if (serverState.status && serverState.status !== 'active') {
+            return;
+          }
+        }
 
+        const verifiedState = readVerificationState(cred.user.uid);
         if (verifiedState?.verified === true) {
+          await syncMemberAccount(idToken, {
+            fullName: stored?.fullName || cred.user.displayName || '',
+            phone: stored?.phone || '',
+            dob: stored?.dob || '',
+            age: stored?.age ?? calculateAgeFromDob(stored?.dob),
+            gender: stored?.gender || 'unspecified',
+            authProvider: 'password',
+            verified: true,
+            verifiedMethod: verifiedState.method || 'email_otp',
+          });
           onLogin({
             uid: cred.user.uid,
             displayName: stored?.fullName || cred.user.displayName,
@@ -411,6 +509,21 @@ export default function LandingPage({
         });
         clearPendingSignup();
 
+        try {
+          const idToken = await cred.user.getIdToken();
+          await syncMemberAccount(idToken, {
+            fullName: trimmedName,
+            phone: trimmedPhone,
+            dob,
+            age: computedAge,
+            gender,
+            authProvider: 'password',
+            verified: false,
+          });
+        } catch {
+          // ignore network sync errors
+        }
+
         await requestOtpForMember({
           uid: cred.user.uid,
           email: cred.user.email || trimmedEmail,
@@ -423,7 +536,7 @@ export default function LandingPage({
       }
     } catch (error) {
       clearPendingSignup();
-      setAuthError(error.message?.replace('Firebase: ', '') || 'Authentication failed.');
+      setAuthError(formatAuthError(error, 'Authentication failed.'));
     } finally {
       setIsAuthLoading(false);
     }

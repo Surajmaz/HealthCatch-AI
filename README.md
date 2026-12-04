@@ -68,6 +68,11 @@ Because the React SPA runs in the browser and calls `/api/*` directly on the sam
      - `RESEND_API_KEY` (recommended) & optional `RESEND_FROM` — sends 6-digit email OTP codes on signup/sign-in verification
      - `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` — alternative SMTP email transport if not using Resend
      - `OTP_SECRET` — optional HMAC signing secret for stateless OTP verification across Vercel serverless instances
+     - **Supabase & Stealth Admin (`Type: Secret`)**:
+       - Connect **Supabase** via Vercel Integrations (`SUPABASE_URL` & `SUPABASE_SERVICE_ROLE_KEY` are injected automatically) and run [supabase/schema.sql](supabase/schema.sql) once in the Supabase SQL Editor.
+       - `ADMIN_EMAILS` — comma-separated list of authorized admin email addresses
+       - `ADMIN_PASSKEY` — strong secret passkey required alongside authorized email to unlock the hidden Admin Console
+       - `CRON_SECRET` — optional secret bearer token for `GET /api/cron/purge-deleted-accounts`
    - **Frontend (`Type: Config` — required by Vercel for `VITE_*` prefixes)**
      - `VITE_FIREBASE_API_KEY`
      - `VITE_FIREBASE_AUTH_DOMAIN`
@@ -76,12 +81,13 @@ Because the React SPA runs in the browser and calls `/api/*` directly on the sam
      - `VITE_FIREBASE_MESSAGING_SENDER_ID`
      - `VITE_FIREBASE_APP_ID`
      - `VITE_FIREBASE_MEASUREMENT_ID`
+     - `VITE_ADMIN_PATH` — custom stealth URL path for the Admin Console (defaults to `/__hc-ops-vault`; never linked in the UI)
    - Leave `VITE_API_URL` unset so frontend API requests route to `/api/*` on the same Vercel domain.
 4. Deploy and verify:
    - `<your-app>.vercel.app/` serves the Vite frontend.
-   - `<your-app>.vercel.app/api/health` returns `{"status":"healthy","api_key_configured":true,...}`.
-5. If using Firebase Authentication:
-   - Add `<your-app>.vercel.app` under **Firebase Console → Authentication → Settings → Authorized domains**.
+   - `<your-app>.vercel.app/api/health` returns `{"status":"healthy","api_key_configured":true,"supabase_configured":true,"admin_configured":true,...}`.
+5. If using Firebase Authentication (important to avoid `auth/unauthorized-domain`):
+   - Add your exact production hostname (`<your-app>.vercel.app` and any custom domain) under **Firebase Console → Authentication → Settings → Authorized domains** (test on the production domain, not ephemeral `*-git-*.vercel.app` preview URLs unless added explicitly).
    - Enable **Email/Password** AND toggle **Email link (passwordless sign-in)** on under **Authentication → Sign-in method → Email/Password** so Google Sign-In verification links work.
    - Enable **Google** under **Authentication → Sign-in method**.
 
