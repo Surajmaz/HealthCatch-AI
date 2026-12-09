@@ -16,9 +16,12 @@ import {
 import { auth, provider } from '../firebase';
 import heroDarkUrl from '../assets/hero-dark.webp';
 import heroLightUrl from '../assets/hero-light.webp';
+import AiAssistantPanel from './AiAssistantPanel';
+import { INITIAL_AI_MESSAGE } from '../data/mockData';
 import { BrandMark, Card, GoogleIcon, InputField, SectionHeader } from './ui';
 import {
   apiUrl,
+  fetchApiHealth,
   syncMemberAccount,
   fetchMemberAccountStatus,
 } from '../utils/api';
@@ -32,6 +35,7 @@ import {
   saveAccountGovernance,
   writePendingEmailLink,
   calculateAgeFromDob,
+  getLocalDateKey,
 } from '../utils/storage';
 import { toast } from '../utils/toast';
 
@@ -76,13 +80,19 @@ export default function LandingPage({
   emailLinkNeedsEmail,
   emailLinkError,
   onConfirmEmailLinkEmail,
+  onGoogleDobCompleted,
   onCancelVerification,
 }) {
-  const [authView, setAuthView] = useState('login'); // 'login' | 'signup' | 'reset' | 'verify-otp' | 'verify-google-link' | 'confirm-email-link'
+  const [authView, setAuthView] = useState('login'); // 'login' | 'signup' | 'reset' | 'verify-otp' | 'verify-google-dob' | 'verify-google-link' | 'confirm-email-link'
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const [heroChatMessages, setHeroChatMessages] = useState([INITIAL_AI_MESSAGE]);
+  const [heroChatMode, setHeroChatMode] = useState('general');
+  const [apiHealth, setApiHealth] = useState({ checked: false, online: false, apiKeyConfigured: false });
 
   const [fullName, setFullName] = useState('');
   const [dob, setDob] = useState('');
+  const [googleDob, setGoogleDob] = useState('');
   const [phone, setPhone] = useState('');
   const [gender, setGender] = useState('unspecified');
   const [email, setEmail] = useState('');
@@ -98,16 +108,46 @@ export default function LandingPage({
   const [successMsg, setSuccessMsg] = useState('');
   const [isAuthLoading, setIsAuthLoading] = useState(false);
 
+  useEffect(() => {
+    let cancelled = false;
+    fetchApiHealth().then((data) => {
+      if (cancelled) return;
+      if (data && data.status === 'healthy') {
+        setApiHealth({
+          checked: true,
+          online: true,
+          apiKeyConfigured: Boolean(data.api_key_configured),
+        });
+      } else {
+        setApiHealth({ checked: true, online: false, apiKeyConfigured: false });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const activeAuthView = emailLinkNeedsEmail
     ? 'confirm-email-link'
     : pendingVerification
-    ? pendingVerification.mode === 'google_link'
+    ? pendingVerification.mode === 'google_dob'
+      ? 'verify-google-dob'
+      : pendingVerification.mode === 'google_link'
       ? 'verify-google-link'
       : 'verify-otp'
     : authView;
 
   const activeOtpChallengeToken = otpChallengeToken || readCachedOtpToken(pendingVerification?.uid);
   const visibleAuthError = authError || emailLinkError;
+  const heroApiStatusLabel = !apiHealth.checked
+    ? 'Checking API'
+    : !apiHealth.online
+    ? 'Clinical fallback'
+    : apiHealth.apiKeyConfigured
+    ? 'Gemini API ready'
+    : 'Clinical fallback';
+  const googleDobAge = calculateAgeFromDob(googleDob);
+  const signupDobAge = calculateAgeFromDob(dob);
 
   useEffect(() => {
     if (emailLinkNeedsEmail || pendingVerification) {
@@ -161,6 +201,8 @@ export default function LandingPage({
       uid: target.uid,
       fullName: target.displayName,
       photoURL: target.photoURL,
+      dob: target.dob || '',
+      age: target.age ?? null,
     });
 
     const actionCodeSettings = {
@@ -203,12 +245,21 @@ export default function LandingPage({
 
       const idToken = await cred.user.getIdToken();
       const serverState = await fetchMemberAccountStatus(idToken);
-      if (serverState?.account) {
-        saveAccountGovernance(cred.user.uid, serverState.account);
-        if (serverState.account.verified && !readVerificationState(cred.user.uid)?.verified) {
+      const serverAcc = serverState?.account || null;
+      if (serverAcc) {
+        saveAccountGovernance(cred.user.uid, serverAcc);
+        saveUserProfile(cred.user.uid, {
+          fullName: serverAcc.full_name || existingProfile?.fullName || cred.user.displayName || '',
+          phone: serverAcc.phone || existingProfile?.phone || '',
+          dob: serverAcc.dob || existingProfile?.dob || '',
+          age: serverAcc.age ?? existingProfile?.age ?? null,
+          gender: serverAcc.gender || existingProfile?.gender || '',
+          email: serverAcc.email || cred.user.email || '',
+        });
+        if (serverAcc.verified && !readVerificationState(cred.user.uid)?.verified) {
           saveVerificationState(cred.user.uid, {
             verified: true,
-            method: serverState.account.verified_method || 'google_link',
+            method: serverAcc.verified_method || 'google_link',
             email: cred.user.email,
             verifiedAt: Date.now(),
           });
@@ -222,43 +273,69 @@ export default function LandingPage({
         }
       }
 
+      const resolvedDob = serverAcc?.dob || existingProfile?.dob || '';
+      const resolvedAge =
+        serverAcc?.age ??
+        existingProfile?.age ??
+        (resolvedDob ? calculateAgeFromDob(resolvedDob) : null);
       const verifiedState = readVerificationState(cred.user.uid);
-      if (verifiedState?.verified === true) {
+      const isAlreadyVerified = verifiedState?.verified === true;
+      const target = {
+        uid: cred.user.uid,
+        email: cred.user.email,
+        displayName: serverAcc?.full_name || existingProfile?.fullName || cred.user.displayName || '',
+        photoURL: cred.user.photoURL || '',
+        dob: resolvedDob,
+        age: resolvedAge,
+        alreadyVerified: isAlreadyVerified,
+      };
+
+      if (!resolvedDob) {
         await syncMemberAccount(idToken, {
-          fullName: existingProfile?.fullName || cred.user.displayName || '',
-          phone: existingProfile?.phone || '',
-          dob: existingProfile?.dob || '',
-          age: existingProfile?.age ?? null,
-          gender: existingProfile?.gender || 'unspecified',
+          fullName: target.displayName,
+          authProvider: 'google',
+          verified: isAlreadyVerified,
+          verifiedMethod: isAlreadyVerified ? verifiedState?.method || 'google_link' : '',
+        });
+        setGoogleVerifyTarget(target);
+        setGoogleDob('');
+        setGoogleLinkSent(false);
+        setAuthView('verify-google-dob');
+        return;
+      }
+
+      if (isAlreadyVerified) {
+        await syncMemberAccount(idToken, {
+          fullName: target.displayName,
+          phone: serverAcc?.phone || existingProfile?.phone || '',
+          dob: resolvedDob,
+          age: resolvedAge,
+          gender: serverAcc?.gender || existingProfile?.gender || '',
           authProvider: 'google',
           verified: true,
           verifiedMethod: verifiedState.method || 'google_link',
         });
         onLogin({
           uid: cred.user.uid,
-          displayName: existingProfile?.fullName || cred.user.displayName,
+          displayName: target.displayName,
           email: cred.user.email,
           photoURL: cred.user.photoURL,
-          dob: existingProfile?.dob || '',
-          age: existingProfile?.age ?? null,
-          phone: existingProfile?.phone || '',
-          gender: existingProfile?.gender || 'unspecified',
+          dob: resolvedDob,
+          age: resolvedAge,
+          phone: serverAcc?.phone || existingProfile?.phone || '',
+          gender: serverAcc?.gender || existingProfile?.gender || 'unspecified',
         });
         return;
       }
 
       await syncMemberAccount(idToken, {
-        fullName: existingProfile?.fullName || cred.user.displayName || '',
+        fullName: target.displayName,
+        dob: resolvedDob,
+        age: resolvedAge,
         authProvider: 'google',
         verified: false,
       });
 
-      const target = {
-        uid: cred.user.uid,
-        email: cred.user.email,
-        displayName: existingProfile?.fullName || cred.user.displayName || '',
-        photoURL: cred.user.photoURL || '',
-      };
       setGoogleVerifyTarget(target);
       setGoogleLinkSent(false);
       setAuthView('verify-google-link');
@@ -266,6 +343,85 @@ export default function LandingPage({
     } catch (error) {
       if (error.code === 'auth/popup-closed-by-user' || error.code === 'auth/cancelled-popup-request') return;
       setAuthError(formatAuthError(error, 'Google verification failed. Please retry.'));
+    } finally {
+      setIsAuthLoading(false);
+    }
+  };
+
+  const handleGoogleDobSubmit = async (e) => {
+    e.preventDefault();
+    const target = googleVerifyTarget || pendingVerification;
+    if (!target?.uid) return;
+    const computedAge = calculateAgeFromDob(googleDob);
+    if (!googleDob || computedAge === null) {
+      setAuthError('Enter a valid date of birth.');
+      return;
+    }
+
+    setAuthError('');
+    setSuccessMsg('');
+    setIsAuthLoading(true);
+    try {
+      saveUserProfile(target.uid, {
+        fullName: target.displayName || '',
+        email: target.email || '',
+        photoURL: target.photoURL || '',
+        dob: googleDob,
+        age: computedAge,
+      });
+
+      const isAlreadyVerified = Boolean(
+        target.alreadyVerified || readVerificationState(target.uid)?.verified
+      );
+
+      if (auth?.currentUser) {
+        const idToken = await auth.currentUser.getIdToken();
+        await syncMemberAccount(idToken, {
+          fullName: target.displayName || auth.currentUser.displayName || '',
+          dob: googleDob,
+          age: computedAge,
+          authProvider: 'google',
+          verified: isAlreadyVerified,
+          verifiedMethod: isAlreadyVerified ? readVerificationState(target.uid)?.method || 'google_link' : '',
+        });
+      }
+
+      if (isAlreadyVerified) {
+        toast('Date of birth saved');
+        if (onGoogleDobCompleted) {
+          onGoogleDobCompleted({
+            uid: target.uid,
+            dob: googleDob,
+            age: computedAge,
+            alreadyVerified: true,
+          });
+        } else {
+          onLogin({
+            uid: target.uid,
+            displayName: target.displayName,
+            email: target.email,
+            photoURL: target.photoURL,
+            dob: googleDob,
+            age: computedAge,
+            phone: target.phone || '',
+            gender: target.gender || 'unspecified',
+          });
+        }
+        return;
+      }
+
+      const nextTarget = { ...target, dob: googleDob, age: computedAge };
+      setGoogleVerifyTarget(nextTarget);
+      setAuthView('verify-google-link');
+      await sendGoogleVerificationLink(nextTarget);
+      onGoogleDobCompleted?.({
+        uid: target.uid,
+        dob: googleDob,
+        age: computedAge,
+        alreadyVerified: false,
+      });
+    } catch (error) {
+      setAuthError(formatAuthError(error, 'Could not save date of birth.'));
     } finally {
       setIsAuthLoading(false);
     }
@@ -385,6 +541,7 @@ export default function LandingPage({
     setAuthError('');
     setSuccessMsg('');
     setOtpCode('');
+    setGoogleDob('');
     setOtpChallengeToken('');
     setOtpTarget(null);
     setGoogleVerifyTarget(null);
@@ -578,6 +735,7 @@ export default function LandingPage({
 
           <nav className="hc-hide-mobile" style={{ display: 'flex', alignItems: 'center', gap: 24 }}>
             {[
+              { label: 'AI assistant', id: 'hero-ai-bot' },
               { label: 'Overview', id: 'hero-preview' },
               { label: 'Capabilities', id: 'capabilities-section' },
               { label: 'Triage & safety', id: 'clinical-section' },
@@ -698,13 +856,16 @@ export default function LandingPage({
               gap: 12,
             }}
           >
-            <button type="button" onClick={() => scrollTo('hero-preview')} style={{ textAlign: 'left', background: 'none', border: 'none', color: 'var(--text-primary)', fontSize: 14, padding: '6px 0', cursor: 'pointer' }}>
+            <button type="button" onClick={() => scrollTo('hero-ai-bot')} style={{ textAlign: 'left', background: 'none', border: 'none', color: 'var(--text-primary)', fontSize: 14, padding: '8px 0', cursor: 'pointer' }}>
+              AI assistant
+            </button>
+            <button type="button" onClick={() => scrollTo('hero-preview')} style={{ textAlign: 'left', background: 'none', border: 'none', color: 'var(--text-primary)', fontSize: 14, padding: '8px 0', cursor: 'pointer' }}>
               Overview
             </button>
-            <button type="button" onClick={() => scrollTo('capabilities-section')} style={{ textAlign: 'left', background: 'none', border: 'none', color: 'var(--text-primary)', fontSize: 14, padding: '6px 0', cursor: 'pointer' }}>
+            <button type="button" onClick={() => scrollTo('capabilities-section')} style={{ textAlign: 'left', background: 'none', border: 'none', color: 'var(--text-primary)', fontSize: 14, padding: '8px 0', cursor: 'pointer' }}>
               Capabilities
             </button>
-            <button type="button" onClick={() => scrollTo('clinical-section')} style={{ textAlign: 'left', background: 'none', border: 'none', color: 'var(--text-primary)', fontSize: 14, padding: '6px 0', cursor: 'pointer' }}>
+            <button type="button" onClick={() => scrollTo('clinical-section')} style={{ textAlign: 'left', background: 'none', border: 'none', color: 'var(--text-primary)', fontSize: 14, padding: '8px 0', cursor: 'pointer' }}>
               Triage & safety
             </button>
             <div style={{ display: 'flex', gap: 8, paddingTop: 8, borderTop: '1px solid var(--border-hairline)' }}>
@@ -732,7 +893,7 @@ export default function LandingPage({
           style={{
             background: 'var(--accent-soft)',
             borderBottom: '1px solid var(--border-strong)',
-            padding: '10px 24px',
+            padding: '12px 24px',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -743,11 +904,13 @@ export default function LandingPage({
           }}
         >
           <span>
-            {pendingVerification?.mode === 'google_link'
-              ? `Google link verification required for ${pendingVerification.email} before dashboard access.`
+            {pendingVerification?.mode === 'google_dob'
+              ? `Enter date of birth for ${pendingVerification.email || 'your Google account'} to finish sign-in`
+              : pendingVerification?.mode === 'google_link'
+              ? `Google link verification required for ${pendingVerification.email} before dashboard access`
               : pendingVerification
-              ? `6-digit email OTP verification required for ${pendingVerification.email} before dashboard access.`
-              : 'Confirm your Google email to complete link verification.'}
+              ? `6-digit email OTP verification required for ${pendingVerification.email} before dashboard access`
+              : 'Confirm your Google email to complete link verification'}
           </span>
           <button
             type="button"
@@ -764,7 +927,7 @@ export default function LandingPage({
               cursor: 'pointer',
             }}
           >
-            Go to verification
+            {pendingVerification?.mode === 'google_dob' ? 'Enter date of birth' : 'Go to verification'}
           </button>
         </div>
       )}
@@ -819,80 +982,98 @@ export default function LandingPage({
             zIndex: 1,
             maxWidth: 1160,
             margin: '0 auto',
-            padding: 'clamp(48px, 8vw, 96px) 24px 0',
+            padding: 'clamp(32px, 5vw, 56px) 24px 0',
           }}
         >
-          <motion.div
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.36, ease: [0.22, 1, 0.36, 1] }}
-            style={{ maxWidth: 560 }}
-          >
-            <h1
-              style={{
-                fontSize: 'clamp(36px, 5vw, 56px)',
-                fontWeight: 500,
-                lineHeight: 1.06,
-                letterSpacing: '-0.025em',
-                margin: 0,
-                color: 'var(--text-primary)',
-              }}
+          <div className="hc-hero-split">
+            <motion.div
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.36, ease: [0.22, 1, 0.36, 1] }}
             >
-              Daily vitals and clinical triage in one calm record
-            </h1>
-            <p
-              style={{
-                fontSize: 'clamp(16px, 1.8vw, 19px)',
-                lineHeight: 1.55,
-                color: 'var(--text-secondary)',
-                marginTop: 20,
-                maxWidth: '34rem',
-              }}
-            >
-              Track hydration, movement, sleep, and medications, check symptom urgency, and review prescriptions with Gemini in one place
-            </p>
-
-            <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginTop: 28 }}>
-              <button
-                type="button"
-                onClick={onGuestLogin}
+              <h1
                 style={{
-                  height: 44,
-                  padding: '0 20px',
-                  borderRadius: 8,
-                  border: 'none',
-                  background: isDarkMode ? '#eef1ef' : 'var(--accent)',
-                  color: isDarkMode ? '#151817' : '#ffffff',
-                  fontSize: 14,
+                  fontSize: 'clamp(36px, 4.5vw, 52px)',
                   fontWeight: 500,
-                  cursor: 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 8,
-                }}
-              >
-                <span>Open interactive demo</span>
-                <ArrowRight size={16} strokeWidth={1.5} />
-              </button>
-              <button
-                type="button"
-                onClick={() => scrollTo('auth-section')}
-                style={{
-                  height: 44,
-                  padding: '0 20px',
-                  borderRadius: 8,
-                  border: '1px solid var(--border-strong)',
-                  background: 'var(--bg-card)',
+                  lineHeight: 1.06,
+                  letterSpacing: '-0.025em',
+                  margin: 0,
                   color: 'var(--text-primary)',
-                  fontSize: 14,
-                  fontWeight: 500,
-                  cursor: 'pointer',
                 }}
               >
-                Sign in or register
-              </button>
-            </div>
-          </motion.div>
+                Daily vitals and clinical triage in one calm record
+              </h1>
+              <p
+                style={{
+                  fontSize: 'clamp(15px, 1.6vw, 18px)',
+                  lineHeight: 1.55,
+                  color: 'var(--text-secondary)',
+                  marginTop: 16,
+                  maxWidth: '34rem',
+                }}
+              >
+                Ask the Gemini health assistant first, track hydration, steps, sleep, and medications, and review lab panels or symptoms in one place
+              </p>
+
+              <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginTop: 24 }}>
+                <button
+                  type="button"
+                  onClick={onGuestLogin}
+                  style={{
+                    height: 44,
+                    padding: '0 20px',
+                    borderRadius: 8,
+                    border: 'none',
+                    background: isDarkMode ? '#eef1ef' : 'var(--accent)',
+                    color: isDarkMode ? '#151817' : '#ffffff',
+                    fontSize: 14,
+                    fontWeight: 500,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 8,
+                  }}
+                >
+                  <span>Open interactive demo</span>
+                  <ArrowRight size={16} strokeWidth={1.5} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => scrollTo('auth-section')}
+                  style={{
+                    height: 44,
+                    padding: '0 20px',
+                    borderRadius: 8,
+                    border: '1px solid var(--border-strong)',
+                    background: 'var(--bg-card)',
+                    color: 'var(--text-primary)',
+                    fontSize: 14,
+                    fontWeight: 500,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Sign in or register
+                </button>
+              </div>
+            </motion.div>
+
+            <motion.div
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.4, delay: 0.05, ease: [0.22, 1, 0.36, 1] }}
+            >
+              <AiAssistantPanel
+                id="hero-ai-bot"
+                messages={heroChatMessages}
+                setMessages={setHeroChatMessages}
+                mode={heroChatMode}
+                setMode={setHeroChatMode}
+                statusLabel={heroApiStatusLabel}
+                apiKeyConfigured={apiHealth.apiKeyConfigured}
+                variant="hero"
+              />
+            </motion.div>
+          </div>
 
           {/* Product Workspace Preview rising from the bottom edge */}
           <motion.div
@@ -901,7 +1082,7 @@ export default function LandingPage({
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.45, delay: 0.08, ease: [0.22, 1, 0.36, 1] }}
             style={{
-              marginTop: 'clamp(48px, 7vw, 72px)',
+              marginTop: 'clamp(36px, 5vw, 56px)',
               borderRadius: '16px 16px 0 0',
               border: '1px solid var(--border-strong)',
               borderBottom: 'none',
@@ -952,9 +1133,9 @@ export default function LandingPage({
               >
                 <p style={{ fontSize: 12, color: 'var(--text-muted)', margin: '0 0 8px 8px' }}>Core wellness</p>
                 {[
+                  { label: 'AI health chat', icon: <MessageSquare size={16} strokeWidth={1.5} />, active: false },
                   { label: 'Overview', icon: <Activity size={16} strokeWidth={1.5} />, active: true },
                   { label: 'Health passport', icon: <ShieldCheck size={16} strokeWidth={1.5} />, active: false },
-                  { label: 'AI health chat', icon: <MessageSquare size={16} strokeWidth={1.5} />, active: false },
                   { label: 'Specialists', icon: <Stethoscope size={16} strokeWidth={1.5} />, active: false },
                   { label: 'Clinical tools', icon: <HeartPulse size={16} strokeWidth={1.5} />, active: false },
                 ].map((row) => (
@@ -962,7 +1143,7 @@ export default function LandingPage({
                     key={row.label}
                     style={{
                       height: 32,
-                      padding: '0 10px',
+                      padding: '0 12px',
                       borderRadius: 8,
                       display: 'flex',
                       alignItems: 'center',
@@ -1039,7 +1220,7 @@ export default function LandingPage({
                       <span style={{ fontSize: 13, fontWeight: 500 }}>7-day activity cadence</span>
                       <span className="mono" style={{ fontSize: 12, color: 'var(--positive)' }}>+14% vs prior week</span>
                     </div>
-                    <div style={{ display: 'flex', alignItems: 'flex-end', gap: 10, height: 76 }}>
+                    <div style={{ display: 'flex', alignItems: 'flex-end', gap: 8, height: 80 }}>
                       {[68, 82, 74, 92, 60, 96, 74].map((h, idx) => (
                         <div key={idx} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
                           <div
@@ -1222,7 +1403,7 @@ export default function LandingPage({
               },
             ].map((item) => (
               <Card key={item.title}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10, color: 'var(--accent)', marginBottom: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--accent)', marginBottom: 8 }}>
                   {item.icon}
                   <h3 style={{ fontSize: 16, fontWeight: 500, color: 'var(--text-primary)', margin: 0 }}>{item.title}</h3>
                 </div>
@@ -1246,12 +1427,12 @@ export default function LandingPage({
             boxShadow: 'var(--shadow-float)',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 20 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 20 }}>
             <BrandMark size={28} />
             <span style={{ fontSize: 16, fontWeight: 600 }}>HealthCatch AI</span>
           </div>
 
-          <h2 style={{ fontSize: 22, fontWeight: 500, margin: '0 0 6px' }}>
+          <h2 style={{ fontSize: 22, fontWeight: 500, margin: '0 0 8px' }}>
             {activeAuthView === 'login'
               ? 'Sign in to your record'
               : activeAuthView === 'signup'
@@ -1260,6 +1441,8 @@ export default function LandingPage({
               ? 'Reset password'
               : activeAuthView === 'verify-otp'
               ? 'Verify your email'
+              : activeAuthView === 'verify-google-dob'
+              ? 'Complete your profile'
               : activeAuthView === 'verify-google-link'
               ? 'Verify Google sign-in link'
               : 'Confirm your Gmail address'}
@@ -1272,10 +1455,12 @@ export default function LandingPage({
               : activeAuthView === 'reset'
               ? 'Enter your account email to receive password reset instructions'
               : activeAuthView === 'verify-otp'
-              ? `Enter the 6-digit verification code sent to ${(otpTarget || pendingVerification)?.email || 'your email'}. Verification is required before opening the dashboard.`
+              ? `Enter the 6-digit verification code sent to ${(otpTarget || pendingVerification)?.email || 'your email'}`
+              : activeAuthView === 'verify-google-dob'
+              ? `Signed in with Google as ${(googleVerifyTarget || pendingVerification)?.email || 'your account'}. Enter your date of birth to continue.`
               : activeAuthView === 'verify-google-link'
-              ? `Click the verification link sent to ${(googleVerifyTarget || pendingVerification)?.email || 'your Gmail address'} to unlock the dashboard.`
-              : 'Enter the email address used for Google sign-in to complete link verification.'}
+              ? `Click the verification link sent to ${(googleVerifyTarget || pendingVerification)?.email || 'your Gmail address'} to unlock the dashboard`
+              : 'Enter the email address used for Google sign-in to complete link verification'}
           </p>
 
           {visibleAuthError && (
@@ -1284,7 +1469,7 @@ export default function LandingPage({
                 background: 'var(--negative-soft)',
                 border: '1px solid var(--negative)',
                 color: 'var(--negative)',
-                padding: '10px 12px',
+                padding: '12px 12px',
                 borderRadius: 8,
                 marginBottom: 16,
                 fontSize: 13,
@@ -1300,7 +1485,7 @@ export default function LandingPage({
                 background: 'var(--positive-soft)',
                 border: '1px solid var(--positive)',
                 color: 'var(--positive)',
-                padding: '10px 12px',
+                padding: '12px 12px',
                 borderRadius: 8,
                 marginBottom: 16,
                 fontSize: 13,
@@ -1344,14 +1529,14 @@ export default function LandingPage({
               >
                 {isAuthLoading ? 'Verifying...' : 'Verify and open dashboard'}
               </button>
-              <div style={{ display: 'flex', gap: 10, marginTop: 12 }}>
+              <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
                 <button
                   type="button"
                   disabled={isAuthLoading}
                   onClick={handleResendOtp}
                   style={{
                     flex: 1,
-                    height: 38,
+                    height: 36,
                     borderRadius: 8,
                     border: '1px solid var(--border-strong)',
                     background: 'var(--bg-raised)',
@@ -1362,10 +1547,10 @@ export default function LandingPage({
                     display: 'inline-flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    gap: 6,
+                    gap: 8,
                   }}
                 >
-                  <RefreshCw size={13} strokeWidth={1.5} />
+                  <RefreshCw size={14} strokeWidth={1.5} />
                   <span>{activeOtpChallengeToken ? 'Resend OTP' : 'Send 6-digit OTP'}</span>
                 </button>
                 <button
@@ -1373,7 +1558,7 @@ export default function LandingPage({
                   onClick={handleResetVerificationAccount}
                   style={{
                     flex: 1,
-                    height: 38,
+                    height: 36,
                     borderRadius: 8,
                     border: '1px solid var(--border-strong)',
                     background: 'transparent',
@@ -1383,13 +1568,72 @@ export default function LandingPage({
                     display: 'inline-flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    gap: 6,
+                    gap: 8,
                   }}
                 >
-                  <LogOut size={13} strokeWidth={1.5} />
+                  <LogOut size={14} strokeWidth={1.5} />
                   <span>Switch account</span>
                 </button>
               </div>
+            </form>
+          ) : activeAuthView === 'verify-google-dob' ? (
+            <form onSubmit={handleGoogleDobSubmit}>
+              <InputField
+                label="Date of birth"
+                icon={<Calendar size={16} strokeWidth={1.5} />}
+                type="date"
+                title="Date of birth"
+                aria-label="Date of birth"
+                max={getLocalDateKey()}
+                value={googleDob}
+                onChange={(e) => setGoogleDob(e.target.value)}
+                required
+              />
+              {googleDob && (
+                <p className="mono" style={{ fontSize: 12, color: googleDobAge !== null ? 'var(--text-muted)' : 'var(--negative)', margin: '-4px 0 12px' }}>
+                  {googleDobAge !== null ? `Calculated age: ${googleDobAge} yrs` : 'Enter a valid past date'}
+                </p>
+              )}
+              <button
+                type="submit"
+                disabled={isAuthLoading || googleDobAge === null}
+                style={{
+                  width: '100%',
+                  height: 44,
+                  borderRadius: 8,
+                  border: 'none',
+                  background: isDarkMode ? '#eef1ef' : 'var(--accent)',
+                  color: isDarkMode ? '#151817' : '#ffffff',
+                  fontSize: 14,
+                  fontWeight: 500,
+                  cursor: isAuthLoading || googleDobAge === null ? 'not-allowed' : 'pointer',
+                  opacity: isAuthLoading || googleDobAge === null ? 0.65 : 1,
+                }}
+              >
+                {isAuthLoading ? 'Saving...' : 'Save date of birth and continue'}
+              </button>
+              <button
+                type="button"
+                onClick={handleResetVerificationAccount}
+                style={{
+                  width: '100%',
+                  height: 36,
+                  marginTop: 12,
+                  borderRadius: 8,
+                  border: '1px solid var(--border-strong)',
+                  background: 'transparent',
+                  color: 'var(--text-secondary)',
+                  fontSize: 12,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 8,
+                }}
+              >
+                <LogOut size={14} strokeWidth={1.5} />
+                <span>Sign out and use another account</span>
+              </button>
             </form>
           ) : activeAuthView === 'verify-google-link' ? (
             <div>
@@ -1398,7 +1642,7 @@ export default function LandingPage({
                   background: 'var(--bg-raised)',
                   border: '1px solid var(--border-hairline)',
                   borderRadius: 8,
-                  padding: 14,
+                  padding: 16,
                   fontSize: 13,
                   color: 'var(--text-secondary)',
                   lineHeight: 1.55,
@@ -1437,8 +1681,8 @@ export default function LandingPage({
                 onClick={handleResetVerificationAccount}
                 style={{
                   width: '100%',
-                  height: 38,
-                  marginTop: 10,
+                  height: 36,
+                  marginTop: 12,
                   borderRadius: 8,
                   border: '1px solid var(--border-strong)',
                   background: 'transparent',
@@ -1448,10 +1692,10 @@ export default function LandingPage({
                   display: 'inline-flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  gap: 6,
+                  gap: 8,
                 }}
               >
-                <LogOut size={13} strokeWidth={1.5} />
+                <LogOut size={14} strokeWidth={1.5} />
                 <span>Sign out and use another account</span>
               </button>
             </div>
@@ -1495,8 +1739,8 @@ export default function LandingPage({
                 onClick={handleResetVerificationAccount}
                 style={{
                   width: '100%',
-                  height: 38,
-                  marginTop: 10,
+                  height: 36,
+                  marginTop: 12,
                   borderRadius: 8,
                   border: '1px solid var(--border-strong)',
                   background: 'transparent',
@@ -1514,6 +1758,7 @@ export default function LandingPage({
             {authView === 'signup' && (
               <>
                 <InputField
+                  label="Full name"
                   icon={<User size={16} strokeWidth={1.5} />}
                   type="text"
                   placeholder="Full name"
@@ -1521,21 +1766,24 @@ export default function LandingPage({
                   onChange={(e) => setFullName(e.target.value)}
                   required
                 />
-                <div style={{ display: 'flex', gap: 12 }}>
-                  <div style={{ flex: 1 }}>
-                    <InputField
-                      icon={<Calendar size={16} strokeWidth={1.5} />}
-                      type="date"
-                      title="Date of birth"
-                      aria-label="Date of birth"
-                      max={new Date().toISOString().split('T')[0]}
-                      value={dob}
-                      onChange={(e) => setDob(e.target.value)}
-                      required
-                    />
-                  </div>
-                  <div style={{ flex: 1, marginBottom: 12 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                  <InputField
+                    label={signupDobAge !== null ? `Date of birth (${signupDobAge} yrs)` : 'Date of birth'}
+                    icon={<Calendar size={16} strokeWidth={1.5} />}
+                    type="date"
+                    title="Date of birth"
+                    aria-label="Date of birth"
+                    max={getLocalDateKey()}
+                    value={dob}
+                    onChange={(e) => setDob(e.target.value)}
+                    required
+                  />
+                  <div style={{ marginBottom: 12 }}>
+                    <label style={{ display: 'block', fontSize: 13, fontWeight: 500, color: 'var(--text-secondary)', marginBottom: 6 }}>
+                      Gender
+                    </label>
                     <select
+                      aria-label="Gender"
                       value={gender}
                       onChange={(e) => setGender(e.target.value)}
                       style={{
@@ -1550,16 +1798,17 @@ export default function LandingPage({
                         cursor: 'pointer',
                       }}
                     >
-                      <option value="unspecified">Gender: Other</option>
+                      <option value="unspecified">Prefer not to say</option>
                       <option value="male">Male</option>
                       <option value="female">Female</option>
                     </select>
                   </div>
                 </div>
                 <InputField
+                  label="Phone number"
                   icon={<Phone size={16} strokeWidth={1.5} />}
                   type="tel"
-                  placeholder="Phone number (e.g. +91 98765 43210)"
+                  placeholder="e.g. +91 98765 43210"
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
                   required

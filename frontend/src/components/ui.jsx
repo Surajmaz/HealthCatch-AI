@@ -43,8 +43,8 @@ export function ToastHost() {
             transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
             style={{
               pointerEvents: 'auto',
-              padding: '10px 16px',
-              borderRadius: 10,
+              padding: '12px 16px',
+              borderRadius: 12,
               background: 'var(--bg-card)',
               color: 'var(--text-primary)',
               border: `1px solid ${t.tone === 'error' ? 'var(--negative)' : 'var(--border-strong)'}`,
@@ -567,15 +567,15 @@ export function WeeklyActivityChart({ dailySteps, targetSteps, waterLiters, targ
 
       <div style={{ display: 'flex', gap: 16, alignItems: 'center', fontSize: 12, color: 'var(--text-muted)' }}>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-          <span style={{ width: 10, height: 10, borderRadius: 2, background: 'var(--accent)', display: 'inline-block' }} />
+          <span style={{ width: 8, height: 8, borderRadius: 2, background: 'var(--accent)', display: 'inline-block' }} />
           Today (live)
         </span>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-          <span style={{ width: 10, height: 10, borderRadius: 2, background: 'var(--bg-raised)', border: '1px solid var(--border-strong)', display: 'inline-block' }} />
+          <span style={{ width: 8, height: 8, borderRadius: 2, background: 'var(--bg-raised)', border: '1px solid var(--border-strong)', display: 'inline-block' }} />
           Prior 6 days
         </span>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-          <span style={{ width: 14, borderTop: '1.5px dashed var(--text-muted)', display: 'inline-block' }} />
+          <span style={{ width: 12, borderTop: '1.5px dashed var(--text-muted)', display: 'inline-block' }} />
           Prior week baseline
         </span>
       </div>

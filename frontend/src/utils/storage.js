@@ -173,9 +173,25 @@ export function clearPendingEmailLink() {
 }
 
 export function calculateAgeFromDob(dob) {
-  if (!dob) return null;
-  const birth = new Date(dob);
-  if (Number.isNaN(birth.getTime())) return null;
+  if (!dob || typeof dob !== 'string') return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dob.trim());
+  let birth;
+  if (match) {
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    birth = new Date(year, month - 1, day);
+    if (
+      birth.getFullYear() !== year ||
+      birth.getMonth() !== month - 1 ||
+      birth.getDate() !== day
+    ) {
+      return null;
+    }
+  } else {
+    birth = new Date(dob);
+    if (Number.isNaN(birth.getTime())) return null;
+  }
   const today = new Date();
   let age = today.getFullYear() - birth.getFullYear();
   const monthDiff = today.getMonth() - birth.getMonth();

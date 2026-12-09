@@ -373,7 +373,7 @@ export default function AdminConsole({ isDarkMode, setIsDarkMode }) {
           }}
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
               <BrandMark size={28} />
               <span style={{ fontSize: 15, fontWeight: 600 }}>HealthCatch Ops</span>
             </div>
@@ -502,7 +502,7 @@ export default function AdminConsole({ isDarkMode, setIsDarkMode }) {
                 </button>
               </form>
 
-              <div style={{ display: 'flex', alignItems: 'center', margin: '14px 0', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', margin: '16px 0', gap: 12 }}>
                 <div style={{ flex: 1, height: 1, background: 'var(--border-hairline)' }} />
                 <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>or</span>
                 <div style={{ flex: 1, height: 1, background: 'var(--border-hairline)' }} />
@@ -540,7 +540,7 @@ export default function AdminConsole({ isDarkMode, setIsDarkMode }) {
                   borderRadius: 8,
                   background: 'var(--bg-raised)',
                   border: '1px solid var(--border-hairline)',
-                  marginBottom: 14,
+                  marginBottom: 16,
                   display: 'flex',
                   justifyContent: 'space-between',
                   alignItems: 'center',
@@ -608,7 +608,7 @@ export default function AdminConsole({ isDarkMode, setIsDarkMode }) {
                 disabled={isBusy}
                 style={{
                   width: '100%',
-                  height: 42,
+                  height: 44,
                   borderRadius: 8,
                   border: 'none',
                   background: isDarkMode ? '#eef1ef' : 'var(--accent)',
@@ -771,7 +771,7 @@ export default function AdminConsole({ isDarkMode, setIsDarkMode }) {
 
         {/* Quiet Segmented Lifecycle Bar */}
         <Card style={{ padding: 16, marginBottom: 20 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 12 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 12 }}>
             <span style={{ fontSize: 13, color: 'var(--text-secondary)' }}>Lifecycle distribution</span>
             <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', fontSize: 12 }}>
               {[
@@ -988,9 +988,9 @@ export default function AdminConsole({ isDarkMode, setIsDarkMode }) {
                     style={{
                       display: 'grid',
                       gridTemplateColumns: '1fr 1fr',
-                      gap: 10,
+                      gap: 12,
                       padding: 12,
-                      borderRadius: 10,
+                      borderRadius: 12,
                       background: 'var(--bg-page)',
                       border: '1px solid var(--border-hairline)',
                       marginBottom: 16,
@@ -1002,8 +1002,8 @@ export default function AdminConsole({ isDarkMode, setIsDarkMode }) {
                       <span className="mono">{selectedAccount.phone || '—'}</span>
                     </div>
                     <div>
-                      <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: 11 }}>Age / Gender</span>
-                      <span className="mono">{selectedAccount.age || '—'} · {selectedAccount.gender || '—'}</span>
+                      <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: 11 }}>DOB / Age / Gender</span>
+                      <span className="mono">{selectedAccount.dob || '—'} · {selectedAccount.age || '—'} · {selectedAccount.gender || '—'}</span>
                     </div>
                     <div>
                       <span style={{ color: 'var(--text-muted)', display: 'block', fontSize: 11 }}>Provider</span>
@@ -1047,7 +1047,7 @@ export default function AdminConsole({ isDarkMode, setIsDarkMode }) {
                   {selectedAccount.deletion_reason && (
                     <div
                       style={{
-                        padding: 10,
+                        padding: 12,
                         borderRadius: 8,
                         background: 'var(--bg-raised)',
                         border: '1px solid var(--border-hairline)',

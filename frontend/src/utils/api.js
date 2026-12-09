@@ -98,6 +98,40 @@ export function computeTriageFallback({ description, days, severity, hasFever, h
   };
 }
 
+export async function sendAiChatMessage({ message = '', mode = 'general', file = null }) {
+  const formData = new FormData();
+  formData.append('message', message);
+  formData.append('mode', mode);
+  if (file) formData.append('file', file);
+
+  try {
+    const response = await fetch(apiUrl('/api/chat'), {
+      method: 'POST',
+      body: formData,
+    });
+
+    if (response.status === 429) {
+      const errData = await parseJsonSafe(response);
+      return {
+        reply: errData.error || 'Rate limit reached. Wait a few seconds before sending another message.',
+        meta: 'Rate limiter',
+      };
+    }
+
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    return {
+      reply: data.reply || 'Share a few more details so I can help.',
+      meta: data.notice || (data.model ? `Model: ${data.model}` : 'Clinical assistant'),
+    };
+  } catch {
+    return {
+      reply: `Unable to reach the API server right now. General note for "${message.slice(0, 60)}": maintain steady hydration, monitor symptom duration, and contact a clinician or emergency services if severe warning signs appear.`,
+      meta: 'Offline fallback',
+    };
+  }
+}
+
 // ── Account Governance & Stealth Admin APIs (Supabase-backed) ───────────
 async function parseJsonSafe(res) {
   try {
@@ -115,8 +149,8 @@ export async function syncMemberAccount(idToken, profile = {}) {
     form.append('phone', profile.phone || '');
     form.append('dob', profile.dob || '');
     form.append('age', profile.age ? String(profile.age) : '');
-    form.append('gender', profile.gender || 'unspecified');
-    form.append('auth_provider', profile.authProvider || 'password');
+    form.append('gender', profile.gender || '');
+    form.append('auth_provider', profile.authProvider || '');
     form.append('verified', profile.verified ? 'true' : 'false');
     form.append('verified_method', profile.verifiedMethod || '');
 

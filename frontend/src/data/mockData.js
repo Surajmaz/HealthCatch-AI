@@ -103,6 +103,12 @@ export const SOUNDSCAPE_TRACKS = [
   { id: 'Delta', label: '144 Hz harmonic drift', tone: 'Gentle low-frequency drone' },
 ];
 
+export const INITIAL_AI_MESSAGE = {
+  sender: 'bot',
+  text: 'Share symptoms, nutrition questions, or attach a lab report or prescription for plain-language review.',
+  meta: 'HealthCatch Assistant',
+};
+
 export const EMERGENCY_HOTLINES = [
   { country: 'National Emergency (India)', num: '112', desc: 'Police, fire, and medical dispatch' },
   { country: 'Ambulance Direct (India)', num: '108', desc: 'Emergency medical transport' },

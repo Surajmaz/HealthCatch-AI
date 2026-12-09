@@ -27,6 +27,7 @@ ROOT_DIR = os.path.dirname(BASE_DIR)
 _existing_key = os.getenv("GEMINI_API_KEY", "").strip()
 load_dotenv(dotenv_path=os.path.join(BASE_DIR, ".env"), override=not bool(_existing_key))
 load_dotenv(dotenv_path=os.path.join(ROOT_DIR, ".env"), override=False)
+load_dotenv(dotenv_path=os.path.join(ROOT_DIR, "frontend", ".env"), override=False)
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip().strip('"').strip("'")
 GEMINI_MODEL_OVERRIDE = os.getenv("GEMINI_MODEL", "").strip().strip('"').strip("'")
@@ -917,8 +918,8 @@ async def sync_account_profile(
     phone: str = Form(""),
     dob: str = Form(""),
     age: str = Form(""),
-    gender: str = Form("unspecified"),
-    auth_provider: str = Form("password"),
+    gender: str = Form(""),
+    auth_provider: str = Form(""),
     verified: str = Form("false"),
     verified_method: str = Form(""),
 ):
@@ -956,8 +957,8 @@ async def sync_account_profile(
             "phone": phone.strip() or (existing or {}).get("phone", ""),
             "dob": dob.strip() or (existing or {}).get("dob", ""),
             "age": parsed_age if parsed_age is not None else (existing or {}).get("age"),
-            "gender": (gender.strip() or (existing or {}).get("gender", "unspecified")),
-            "auth_provider": auth_provider.strip() or (existing or {}).get("auth_provider", "password"),
+            "gender": (gender.strip() or (existing or {}).get("gender") or "unspecified"),
+            "auth_provider": (auth_provider.strip() or (existing or {}).get("auth_provider") or "password"),
             "verified": merged_verified,
             "verified_method": merged_method,
             "status": (existing or {}).get("status", "active"),

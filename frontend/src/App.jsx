@@ -157,12 +157,16 @@ function App() {
 
     try {
       const cred = await signInWithEmailLink(auth, targetEmail, window.location.href);
-      const priorProfile = pendingLink?.uid ? readStoredSignupProfile(pendingLink.uid) : null;
+      const priorProfile = readStoredSignupProfile(cred.user.uid) || (pendingLink?.uid ? readStoredSignupProfile(pendingLink.uid) : null);
       const mergedName = cred.user.displayName || pendingLink?.fullName || priorProfile?.fullName || '';
+      const mergedDob = priorProfile?.dob || pendingLink?.dob || '';
+      const mergedAge = priorProfile?.age ?? pendingLink?.age ?? (mergedDob ? calculateAgeFromDob(mergedDob) : null);
       saveUserProfile(cred.user.uid, {
         ...(priorProfile || {}),
         fullName: mergedName,
         email: cred.user.email || targetEmail,
+        dob: mergedDob,
+        age: mergedAge,
         photoURL: cred.user.photoURL || pendingLink?.photoURL || priorProfile?.photoURL,
       });
       saveVerificationState(cred.user.uid, {
@@ -178,9 +182,9 @@ function App() {
       const synced = await syncMemberAccount(idToken, {
         fullName: mergedName,
         phone: priorProfile?.phone || '',
-        dob: priorProfile?.dob || '',
-        age: priorProfile?.age ?? null,
-        gender: priorProfile?.gender || 'unspecified',
+        dob: mergedDob,
+        age: mergedAge,
+        gender: priorProfile?.gender || '',
         authProvider: 'google',
         verified: true,
         verifiedMethod: 'google_link',
@@ -195,19 +199,50 @@ function App() {
 
       setEmailLinkNeedsEmail(false);
       setEmailLinkError('');
-      setPendingVerification(null);
 
       if (lock) {
+        setPendingVerification(null);
         setAccountLock(lock);
         setUserSession(null);
         setIsLoggedIn(false);
         return true;
       }
 
+      const finalDob = synced?.account?.dob || mergedDob;
+      const finalAge = synced?.account?.age ?? mergedAge ?? (finalDob ? calculateAgeFromDob(finalDob) : null);
+      if (!finalDob) {
+        setAccountLock(null);
+        setUserSession(null);
+        setIsLoggedIn(false);
+        setPendingVerification({
+          uid: cred.user.uid,
+          email: cred.user.email || targetEmail,
+          displayName: mergedName,
+          photoURL: cred.user.photoURL || pendingLink?.photoURL || priorProfile?.photoURL || '',
+          dob: '',
+          age: null,
+          phone: priorProfile?.phone || synced?.account?.phone || '',
+          gender: priorProfile?.gender || synced?.account?.gender || 'unspecified',
+          mode: 'google_dob',
+          alreadyVerified: true,
+        });
+        return true;
+      }
+
+      saveUserProfile(cred.user.uid, {
+        dob: finalDob,
+        age: finalAge,
+        phone: synced?.account?.phone || priorProfile?.phone || '',
+        gender: synced?.account?.gender || priorProfile?.gender || '',
+      });
+
       const session = buildMemberSession(cred.user, {
         displayName: mergedName,
+        dob: finalDob,
+        age: finalAge,
         photoURL: cred.user.photoURL || pendingLink?.photoURL || priorProfile?.photoURL,
       });
+      setPendingVerification(null);
       setAccountLock(null);
       setUserSession(session);
       setIsLoggedIn(true);
@@ -292,12 +327,28 @@ function App() {
 
         setAccountLock(null);
         const verification = readVerificationState(user.uid);
-        if (verification?.verified === true) {
+        const isGoogle = isGoogleProviderUser(user);
+        if (isGoogle && !memberSummary.dob) {
+          setIsLoggedIn(false);
+          setUserSession(null);
+          setPendingVerification({
+            uid: user.uid,
+            email: user.email || memberSummary.email,
+            displayName: memberSummary.displayName,
+            photoURL: memberSummary.photoURL,
+            dob: '',
+            age: null,
+            phone: memberSummary.phone,
+            gender: memberSummary.gender,
+            mode: 'google_dob',
+            alreadyVerified: verification?.verified === true,
+          });
+        } else if (verification?.verified === true) {
           setPendingVerification(null);
           setUserSession((prev) => buildMemberSession(user, prev?.uid === user.uid ? prev : {}));
           setIsLoggedIn(true);
         } else {
-          const mode = isGoogleProviderUser(user) ? 'google_link' : 'email_otp';
+          const mode = isGoogle ? 'google_link' : 'email_otp';
           setIsLoggedIn(false);
           setUserSession(null);
           setPendingVerification({
@@ -310,6 +361,7 @@ function App() {
             phone: memberSummary.phone,
             gender: memberSummary.gender,
             mode,
+            alreadyVerified: false,
           });
         }
       } else {
@@ -429,7 +481,7 @@ function App() {
               boxShadow: 'var(--shadow-float)',
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 20 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 20 }}>
               <BrandMark size={28} />
               <span style={{ fontSize: 16, fontWeight: 600 }}>HealthCatch AI</span>
             </div>
@@ -474,7 +526,7 @@ function App() {
                 style={{
                   background: 'var(--bg-raised)',
                   border: '1px solid var(--border-hairline)',
-                  borderRadius: 10,
+                  borderRadius: 12,
                   padding: 16,
                   marginBottom: 20,
                   display: 'flex',
@@ -489,7 +541,7 @@ function App() {
               </div>
             )}
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               {isPendingDel && (
                 <button
                   type="button"
@@ -578,6 +630,21 @@ function App() {
               emailLinkNeedsEmail={emailLinkNeedsEmail}
               emailLinkError={emailLinkError}
               onConfirmEmailLinkEmail={completeGoogleEmailLink}
+              onGoogleDobCompleted={({ uid, dob, age, alreadyVerified }) => {
+                if (!uid || !dob) return;
+                if (alreadyVerified && auth?.currentUser) {
+                  const hydrated = buildMemberSession(auth.currentUser, { dob, age });
+                  setPendingVerification(null);
+                  setUserSession(hydrated);
+                  setIsLoggedIn(true);
+                } else {
+                  setPendingVerification((prev) =>
+                    prev && prev.uid === uid
+                      ? { ...prev, dob, age, mode: 'google_link', alreadyVerified: false }
+                      : prev
+                  );
+                }
+              }}
               onCancelVerification={async () => {
                 clearPendingEmailLink();
                 setPendingVerification(null);
@@ -610,6 +677,23 @@ function App() {
                 const hydrated = auth?.currentUser
                   ? buildMemberSession(auth.currentUser, session)
                   : session;
+                if (isGoogleProviderUser(auth?.currentUser) && !hydrated.dob) {
+                  setIsLoggedIn(false);
+                  setUserSession(null);
+                  setPendingVerification({
+                    uid: hydrated.uid,
+                    email: hydrated.email,
+                    displayName: hydrated.displayName,
+                    photoURL: hydrated.photoURL,
+                    dob: '',
+                    age: null,
+                    phone: hydrated.phone,
+                    gender: hydrated.gender,
+                    mode: 'google_dob',
+                    alreadyVerified: true,
+                  });
+                  return;
+                }
                 setPendingVerification(null);
                 setUserSession(hydrated);
                 setIsLoggedIn(true);

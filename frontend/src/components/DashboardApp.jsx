@@ -2,8 +2,8 @@ import { useState, useEffect, useRef, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { signOut, updateProfile } from 'firebase/auth';
 import {
-  LayoutDashboard, MessageSquare, Send, User, Bot, LogOut, Search,
-  Sun, Moon, Paperclip, Menu, X, Stethoscope, Video, ThumbsUp,
+  LayoutDashboard, MessageSquare, Send, User, LogOut, Search,
+  Sun, Moon, Menu, X, Stethoscope, Video, ThumbsUp,
   MessageCircle, Share2, Home, FolderHeart, AlertTriangle, Pill,
   HeartHandshake, Calculator, Trophy, Footprints, Droplets, Heart,
   Check, Play, Pause, RotateCcw, Download, FileText, ShoppingCart,
@@ -11,6 +11,7 @@ import {
   MessageSquareText, BedDouble, Volume2, ShieldCheck, Printer, Clock, Activity
 } from 'lucide-react';
 import { auth } from '../firebase';
+import AiAssistantPanel from './AiAssistantPanel';
 import {
   apiUrl,
   fetchApiHealth,
@@ -32,6 +33,7 @@ import {
 } from '../utils/storage';
 import { soundEngine } from '../utils/qr';
 import {
+  INITIAL_AI_MESSAGE,
   MOCK_DOCTORS_LIST,
   INITIAL_MARKET_ITEMS,
   INITIAL_MEDICATIONS,
@@ -48,7 +50,6 @@ import {
 import {
   BrandMark,
   Card,
-  FormattedText,
   QrMatrixSvg,
   SectionHeader,
   UserAvatar,
@@ -220,6 +221,9 @@ export default function DashboardApp({
     () => userSession?.photoURL || auth?.currentUser?.photoURL || storedSignup?.photoURL || ''
   );
   const [userAge, setUserAge] = useState(initialAge);
+  const [userDob, setUserDob] = useState(
+    () => userSession?.dob || storedSignup?.dob || pendingSignup?.dob || ''
+  );
   const [userBloodGroup, setUserBloodGroup] = useState(
     () => userSession?.bloodGroup || storedSignup?.bloodGroup || 'O Positive (O+)'
   );
@@ -236,6 +240,9 @@ export default function DashboardApp({
     if (userSession?.displayName && userSession.displayName !== userName) {
       setUserName(userSession.displayName);
     }
+    if (userSession?.dob && userSession.dob !== userDob) {
+      setUserDob(userSession.dob);
+    }
     if (userSession?.age && userSession.age !== userAge) {
       setUserAge(userSession.age);
     }
@@ -243,7 +250,7 @@ export default function DashboardApp({
       setUserEmergencyContact(userSession.phone);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [userSession?.displayName, userSession?.age, userSession?.phone]);
+  }, [userSession?.displayName, userSession?.dob, userSession?.age, userSession?.phone]);
 
   // Persisted daily vitals state
   const [waterGlasses, setWaterGlasses] = usePersistentState(`${storagePrefix}_water_${todayKey}`, 8);
@@ -356,19 +363,9 @@ export default function DashboardApp({
     return feedPosts;
   }, [feedPosts, feedFilterTab]);
 
-  // AI Chatbot
-  const [chatMessages, setChatMessages] = usePersistentState(`${storagePrefix}_chat`, [
-    {
-      sender: 'bot',
-      text: 'Share symptoms, nutrition questions, or attach a lab report or prescription for plain-language review.',
-      meta: 'HealthCatch Assistant',
-    },
-  ]);
-  const [chatInput, setChatInput] = useState('');
-  const [isChatLoading, setIsChatLoading] = useState(false);
+  // AI Chatbot (shared across Overview top card and full AI Health Chat tab)
+  const [chatMessages, setChatMessages] = usePersistentState(`${storagePrefix}_chat`, [INITIAL_AI_MESSAGE]);
   const [chatMode, setChatMode] = useState('general');
-  const [chatFile, setChatFile] = useState(null);
-  const chatEndRef = useRef(null);
 
   // Breathing Guide
   const [isBreathingActive, setIsBreathingActive] = useState(false);
@@ -515,7 +512,8 @@ export default function DashboardApp({
 
   const handleSavePreferences = async () => {
     const cleanName = userName.trim() || 'Member';
-    const cleanAge = Math.max(1, Math.min(115, Number(userAge) || 25));
+    const dobAge = userDob ? calculateAgeFromDob(userDob) : null;
+    const cleanAge = dobAge ?? Math.max(1, Math.min(115, Number(userAge) || 25));
     const cleanSteps = Math.max(1000, Number(userTargetSteps) || 10000);
     const cleanWater = Math.max(1, Number(userTargetWater) || 3.0);
 
@@ -527,6 +525,7 @@ export default function DashboardApp({
 
     const payload = {
       fullName: cleanName,
+      dob: userDob,
       age: cleanAge,
       bloodGroup: userBloodGroup,
       phone: userEmergencyContact.trim(),
@@ -544,7 +543,7 @@ export default function DashboardApp({
           await syncMemberAccount(idToken, {
             fullName: cleanName,
             phone: userEmergencyContact.trim(),
-            dob: storedSignup?.dob || '',
+            dob: userDob,
             age: cleanAge,
             gender: metricsGender,
             verified: true,
@@ -558,6 +557,7 @@ export default function DashboardApp({
     if (onUpdateSession) {
       onUpdateSession({
         displayName: cleanName,
+        dob: userDob,
         age: cleanAge,
         bloodGroup: userBloodGroup,
         phone: userEmergencyContact.trim(),
@@ -673,70 +673,6 @@ export default function DashboardApp({
     return () => clearInterval(interval);
   }, [isBreathingActive, breathPhase]);
 
-  useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [chatMessages, isChatLoading]);
-
-  // Send Multimodal Chat Message
-  const handleSendChatMessage = async () => {
-    const text = chatInput.trim();
-    if (!text && !chatFile) return;
-
-    const attached = chatFile;
-    const userMsg = {
-      sender: 'user',
-      text: text || `Attached file: ${attached?.name}`,
-      attachmentName: attached?.name || null,
-    };
-    setChatMessages((prev) => [...prev, userMsg]);
-    setChatInput('');
-    setChatFile(null);
-    setIsChatLoading(true);
-
-    const formData = new FormData();
-    formData.append('message', text);
-    formData.append('mode', chatMode);
-    if (attached) formData.append('file', attached);
-
-    try {
-      const response = await fetch(apiUrl('/api/chat'), {
-        method: 'POST',
-        body: formData,
-      });
-
-      if (response.status === 429) {
-        const errData = await response.json().catch(() => ({}));
-        setChatMessages((prev) => [
-          ...prev,
-          { sender: 'bot', text: errData.error || 'Rate limit reached. Wait a few seconds before sending another message.', meta: 'Rate limiter' },
-        ]);
-        return;
-      }
-
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const data = await response.json();
-      setChatMessages((prev) => [
-        ...prev,
-        {
-          sender: 'bot',
-          text: data.reply || 'Share a few more details so I can help.',
-          meta: data.notice || (data.model ? `Model: ${data.model}` : 'Clinical assistant'),
-        },
-      ]);
-    } catch {
-      setChatMessages((prev) => [
-        ...prev,
-        {
-          sender: 'bot',
-          text: `Unable to reach the API server right now. General note for "${text.slice(0, 60)}": maintain steady hydration, monitor symptom duration, and contact a clinician or emergency services if severe warning signs appear.`,
-          meta: 'Offline fallback',
-        },
-      ]);
-    } finally {
-      setIsChatLoading(false);
-    }
-  };
-
   // Cart handlers
   const addToCart = (product) => {
     setCart((prev) => {
@@ -841,6 +777,7 @@ export default function DashboardApp({
     {
       label: 'Core wellness',
       items: [
+        { id: 'chat', label: 'AI health chat', icon: <MessageSquare size={16} strokeWidth={1.5} /> },
         { id: 'dashboard', label: 'Overview', icon: <LayoutDashboard size={16} strokeWidth={1.5} /> },
         { id: 'identity', label: 'Health passport', icon: <CircleGauge size={16} strokeWidth={1.5} /> },
         { id: 'coach', label: 'Habit coach', icon: <Activity size={16} strokeWidth={1.5} /> },
@@ -851,7 +788,6 @@ export default function DashboardApp({
       label: 'Clinical care',
       items: [
         { id: 'doctors', label: 'Specialists', icon: <Stethoscope size={16} strokeWidth={1.5} /> },
-        { id: 'chat', label: 'AI health chat', icon: <MessageSquare size={16} strokeWidth={1.5} /> },
         { id: 'vault', label: 'Medical vault', icon: <FolderHeart size={16} strokeWidth={1.5} /> },
         { id: 'tools', label: 'Clinical tools', icon: <Calculator size={16} strokeWidth={1.5} /> },
         { id: 'donors', label: 'Blood donors', icon: <HeartHandshake size={16} strokeWidth={1.5} /> },
@@ -929,7 +865,7 @@ export default function DashboardApp({
             style={{
               display: 'flex',
               alignItems: 'center',
-              gap: 10,
+              gap: 12,
               background: 'none',
               border: 'none',
               color: 'var(--text-primary)',
@@ -946,8 +882,8 @@ export default function DashboardApp({
         {!isMobile && !isTablet && (
           <nav style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
             {[
-              { id: 'dashboard', label: 'Overview' },
               { id: 'chat', label: 'AI chat' },
+              { id: 'dashboard', label: 'Overview' },
               { id: 'coach', label: 'Habit coach' },
               { id: 'doctors', label: 'Specialists' },
               { id: 'tools', label: 'Tools' },
@@ -1054,7 +990,7 @@ export default function DashboardApp({
                   minWidth: 16,
                   height: 16,
                   padding: '0 4px',
-                  borderRadius: 99,
+                  borderRadius: 999,
                   background: 'var(--accent)',
                   color: 'var(--accent-fg)',
                   fontSize: 10,
@@ -1279,6 +1215,22 @@ export default function DashboardApp({
                     }
                   />
 
+                  {/* Top AI Health Assistant (visible first without scrolling down) */}
+                  <div style={{ marginBottom: 20 }}>
+                    <AiAssistantPanel
+                      id="dashboard-ai-bot"
+                      messages={chatMessages}
+                      setMessages={setChatMessages}
+                      mode={chatMode}
+                      setMode={setChatMode}
+                      statusLabel={apiStatusLabel}
+                      apiKeyConfigured={apiHealth.apiKeyConfigured}
+                      variant="compact"
+                      onOpenFullChat={() => handleNav('chat')}
+                      isMobile={isMobile}
+                    />
+                  </div>
+
                   {/* 4 Compact Stat Cards (Numbers only, equal height) */}
                   <div
                     style={{
@@ -1475,8 +1427,8 @@ export default function DashboardApp({
                                 display: 'flex',
                                 alignItems: 'center',
                                 justifyContent: 'space-between',
-                                padding: '10px 12px',
-                                borderRadius: 10,
+                                padding: '12px 12px',
+                                borderRadius: 12,
                                 background: 'var(--bg-page)',
                                 border: '1px solid var(--border-hairline)',
                               }}
@@ -1566,7 +1518,7 @@ export default function DashboardApp({
                               key={idx}
                               style={{
                                 padding: 12,
-                                borderRadius: 10,
+                                borderRadius: 12,
                                 background: 'var(--bg-page)',
                                 border: '1px solid var(--border-hairline)',
                                 display: 'flex',
@@ -1586,7 +1538,7 @@ export default function DashboardApp({
                                 <button
                                   type="button"
                                   onClick={() => setActiveVideoCallDoctor({ name: apt.doctorName, spec: 'Specialist' })}
-                                  style={{ ...btnPrimary, height: 30, padding: '0 10px', fontSize: 12 }}
+                                  style={{ ...btnPrimary, height: 32, padding: '0 12px', fontSize: 12 }}
                                 >
                                   Join room
                                 </button>
@@ -1643,7 +1595,7 @@ export default function DashboardApp({
                       }}
                     >
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
                           <BrandMark size={24} />
                           <span className="mono" style={{ fontSize: 13, fontWeight: 500 }}>
                             HealthCatch ID {cardFlipped ? '· Clinical back' : ''}
@@ -1679,7 +1631,7 @@ export default function DashboardApp({
                             <div>
                               <h3 style={{ fontSize: 20, fontWeight: 500, margin: 0 }}>{userName}</h3>
                               <p className="mono" style={{ fontSize: 12, color: '#a0a8a4', margin: '4px 0 0' }}>
-                                ID #HC-9482 · Age {userAge}
+                                ID #HC-9482 · Age {userAge}{userDob ? ` · DOB ${userDob}` : ''}
                               </p>
                               <p style={{ fontSize: 13, color: '#a0a8a4', margin: '4px 0 0' }}>
                                 Blood type: <strong style={{ color: '#2dd4bf', fontWeight: 500 }}>{userBloodGroup}</strong>
@@ -1725,7 +1677,7 @@ export default function DashboardApp({
 
                     {/* Deterministic QR Matrix & Export */}
                     <Card style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center', gap: 12 }}>
-                      <div style={{ padding: 12, background: '#ffffff', borderRadius: 10, border: '1px solid var(--border-hairline)' }}>
+                      <div style={{ padding: 12, background: '#ffffff', borderRadius: 12, border: '1px solid var(--border-hairline)' }}>
                         <QrMatrixSvg
                           value={`HC-9482|${userName}|${userBloodGroup}|${allergies.join(',')}|${userEmergencyContact}`}
                           size={120}
@@ -1746,6 +1698,7 @@ export default function DashboardApp({
                               `Name: ${userName}`,
                               `ID: #HC-9482`,
                               `Age: ${userAge}`,
+                              `Date of Birth: ${userDob || 'Not set'}`,
                               `Blood Group: ${userBloodGroup}`,
                               `Emergency Contact: ${userEmergencyContact || 'Not set'}`,
                               `Allergies: ${allergies.join(', ') || 'None'}`,
@@ -2144,8 +2097,8 @@ export default function DashboardApp({
                               display: 'flex',
                               alignItems: 'center',
                               justifyContent: 'space-between',
-                              padding: '10px 12px',
-                              borderRadius: 10,
+                              padding: '12px 12px',
+                              borderRadius: 12,
                               background: row.self ? 'var(--accent-soft)' : 'var(--bg-page)',
                               border: `1px solid ${row.self ? 'var(--accent)' : 'var(--border-hairline)'}`,
                             }}
@@ -2191,7 +2144,7 @@ export default function DashboardApp({
                         <h3 style={{ fontSize: 15, fontWeight: 500, margin: 0 }}>Your booked appointments</h3>
                         <span className="mono" style={{ fontSize: 12, color: 'var(--accent)' }}>{bookedAppointments.length} scheduled</span>
                       </div>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                         {bookedAppointments.map((apt, idx) => {
                           const docObj = MOCK_DOCTORS_LIST.find((d) => d.id === apt.doctorId) || {
                             id: apt.doctorId || idx,
@@ -2209,7 +2162,7 @@ export default function DashboardApp({
                                 justifyContent: 'space-between',
                                 gap: 12,
                                 padding: 12,
-                                borderRadius: 10,
+                                borderRadius: 12,
                                 background: 'var(--bg-page)',
                                 border: '1px solid var(--border-hairline)',
                               }}
@@ -2374,292 +2327,17 @@ export default function DashboardApp({
                   width: '100%',
                 }}
               >
-                <div style={{ marginBottom: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-                  <div>
-                    <p className="mono" style={{ fontSize: 12, color: 'var(--accent)', margin: 0 }}>{apiStatusLabel}</p>
-                    <h2 style={{ fontSize: 24, fontWeight: 500, margin: '4px 0 0' }}>AI Health Chat</h2>
-                  </div>
-
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <div
-                      style={{
-                        display: 'inline-flex',
-                        gap: 4,
-                        background: 'var(--bg-raised)',
-                        padding: 4,
-                        borderRadius: 8,
-                        border: '1px solid var(--border-hairline)',
-                      }}
-                    >
-                      {[
-                        { id: 'general', label: 'General' },
-                        { id: 'symptoms', label: 'Symptoms' },
-                        { id: 'mental_health', label: 'Counselor' },
-                        { id: 'nutrition', label: 'Nutrition' },
-                      ].map((m) => {
-                        const active = chatMode === m.id;
-                        return (
-                          <button
-                            key={m.id}
-                            type="button"
-                            onClick={() => setChatMode(m.id)}
-                            style={{
-                              height: 28,
-                              padding: '0 10px',
-                              borderRadius: 6,
-                              border: 'none',
-                              background: active ? 'var(--bg-card)' : 'transparent',
-                              color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
-                              fontSize: 12,
-                              fontWeight: 500,
-                              cursor: 'pointer',
-                              boxShadow: active ? 'var(--shadow-sm)' : 'none',
-                            }}
-                          >
-                            {m.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                    {chatMessages.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setChatMessages([
-                            {
-                              sender: 'bot',
-                              text: 'Share symptoms, nutrition questions, or attach a lab report or prescription for plain-language review.',
-                              meta: 'HealthCatch Assistant',
-                            },
-                          ]);
-                          toast('Started new chat thread');
-                        }}
-                        style={{ ...btnSecondary, height: 34, padding: '0 10px', fontSize: 12 }}
-                      >
-                        <RotateCcw size={13} strokeWidth={1.5} />
-                        <span>Clear</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {/* Quick Prompt Chips */}
-                <div style={{ display: 'flex', gap: 8, overflowX: 'auto', paddingBottom: 8, marginBottom: 12 }}>
-                  {[
-                    'Explain a 118/76 mmHg reading',
-                    'How to reduce afternoon fatigue',
-                    'Hydration plan for 10k steps',
-                    'What do elevated neutrophils mean',
-                  ].map((promptText) => (
-                    <button
-                      key={promptText}
-                      type="button"
-                      onClick={() => setChatInput(promptText)}
-                      style={{
-                        height: 32,
-                        padding: '0 12px',
-                        borderRadius: 8,
-                        border: '1px solid var(--border-hairline)',
-                        background: 'var(--bg-card)',
-                        color: 'var(--text-secondary)',
-                        fontSize: 12,
-                        cursor: 'pointer',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {promptText}
-                    </button>
-                  ))}
-                </div>
-
-                {/* Message Thread */}
-                <Card
-                  className="hc-scroll"
-                  style={{
-                    flex: 1,
-                    overflowY: 'auto',
-                    padding: 20,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 16,
-                    marginBottom: 12,
-                  }}
-                >
-                  {chatMessages.map((msg, i) => (
-                    <div key={i} style={{ display: 'flex', justifyContent: msg.sender === 'user' ? 'flex-end' : 'flex-start', gap: 10 }}>
-                      {msg.sender === 'bot' && (
-                        <div
-                          style={{
-                            width: 32,
-                            height: 32,
-                            borderRadius: 8,
-                            background: 'var(--bg-raised)',
-                            border: '1px solid var(--border-hairline)',
-                            display: 'grid',
-                            placeItems: 'center',
-                            color: 'var(--accent)',
-                            flexShrink: 0,
-                          }}
-                        >
-                          <Bot size={16} strokeWidth={1.5} />
-                        </div>
-                      )}
-                      <div style={{ maxWidth: '80%' }}>
-                        <div
-                          style={{
-                            padding: '12px 14px',
-                            borderRadius: 12,
-                            background: msg.sender === 'user' ? 'var(--accent)' : 'var(--bg-page)',
-                            color: msg.sender === 'user' ? 'var(--accent-fg)' : 'var(--text-primary)',
-                            border: msg.sender === 'user' ? 'none' : '1px solid var(--border-hairline)',
-                            fontSize: 13.5,
-                            lineHeight: 1.55,
-                          }}
-                        >
-                          {msg.sender === 'bot' ? <FormattedText text={msg.text} /> : msg.text}
-                          {msg.attachmentName && (
-                            <p className="mono" style={{ fontSize: 11, margin: '6px 0 0', opacity: 0.85 }}>
-                              File: {msg.attachmentName}
-                            </p>
-                          )}
-                        </div>
-                        {msg.meta && (
-                          <p className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', margin: '4px 0 0' }}>
-                            {msg.meta}
-                          </p>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-
-                  {isChatLoading && (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                      <div
-                        style={{
-                          width: 32,
-                          height: 32,
-                          borderRadius: 8,
-                          background: 'var(--bg-raised)',
-                          display: 'grid',
-                          placeItems: 'center',
-                          color: 'var(--accent)',
-                        }}
-                      >
-                        <Bot size={16} strokeWidth={1.5} />
-                      </div>
-                      <span className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                        Generating response...
-                      </span>
-                    </div>
-                  )}
-                  <div ref={chatEndRef} />
-                </Card>
-
-                {/* Attachment Preview Chip */}
-                {chatFile && (
-                  <div style={{ marginBottom: 8, display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <span
-                      className="mono"
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 8,
-                        padding: '4px 10px',
-                        borderRadius: 6,
-                        background: 'var(--accent-soft)',
-                        color: 'var(--accent)',
-                        fontSize: 12,
-                      }}
-                    >
-                      <span>{chatFile.name} ({Math.max(1, Math.round(chatFile.size / 1024))} KB)</span>
-                      <button
-                        type="button"
-                        onClick={() => setChatFile(null)}
-                        aria-label="Remove attached file"
-                        style={{ background: 'none', border: 'none', color: 'var(--accent)', cursor: 'pointer', padding: 0, display: 'inline-flex' }}
-                      >
-                        <X size={14} strokeWidth={1.5} />
-                      </button>
-                    </span>
-                  </div>
-                )}
-
-                {/* Input Row */}
-                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                  <label
-                    style={{
-                      width: 40,
-                      height: 40,
-                      borderRadius: 8,
-                      border: '1px solid var(--border-strong)',
-                      background: 'var(--bg-card)',
-                      color: chatFile ? 'var(--accent)' : 'var(--text-secondary)',
-                      display: 'grid',
-                      placeItems: 'center',
-                      cursor: 'pointer',
-                      flexShrink: 0,
-                    }}
-                    title="Attach image or PDF (max 4 MB)"
-                  >
-                    <Paperclip size={16} strokeWidth={1.5} />
-                    <input
-                      type="file"
-                      accept="image/*,application/pdf"
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        if (!f) return;
-                        if (f.size > 4 * 1024 * 1024) {
-                          toast('File must be 4 MB or smaller for serverless upload', 'error');
-                          return;
-                        }
-                        setChatFile(f);
-                        toast(`Attached ${f.name}`);
-                      }}
-                      style={{ display: 'none' }}
-                    />
-                  </label>
-
-                  <input
-                    type="text"
-                    placeholder="Ask about symptoms, labs, or nutrition"
-                    value={chatInput}
-                    onChange={(e) => setChatInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !e.shiftKey) {
-                        e.preventDefault();
-                        handleSendChatMessage();
-                      }
-                    }}
-                    style={{ ...inputBase, flex: 1 }}
-                  />
-
-                  <button
-                    type="button"
-                    onClick={handleSendChatMessage}
-                    disabled={isChatLoading || (!chatInput.trim() && !chatFile)}
-                    style={{
-                      ...btnPrimary,
-                      height: 40,
-                      opacity: chatInput.trim() || chatFile ? 1 : 0.45,
-                    }}
-                  >
-                    <Send size={15} strokeWidth={1.5} />
-                    <span>Send</span>
-                    {!isMobile && (
-                      <kbd
-                        className="mono"
-                        style={{
-                          fontSize: 10,
-                          padding: '1px 5px',
-                          borderRadius: 4,
-                          background: 'rgba(255,255,255,0.16)',
-                        }}
-                      >
-                        ↵
-                      </kbd>
-                    )}
-                  </button>
-                </div>
+                <AiAssistantPanel
+                  id="full-ai-bot"
+                  messages={chatMessages}
+                  setMessages={setChatMessages}
+                  mode={chatMode}
+                  setMode={setChatMode}
+                  statusLabel={apiStatusLabel}
+                  apiKeyConfigured={apiHealth.apiKeyConfigured}
+                  variant="full"
+                  isMobile={isMobile}
+                />
               </motion.div>
             )}
 
@@ -2687,7 +2365,7 @@ export default function DashboardApp({
                     }
                   />
 
-                  <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginBottom: 20 }}>
+                  <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', marginBottom: 20 }}>
                     <div style={{ position: 'relative', flex: 1, minWidth: 220 }}>
                       <Search size={15} strokeWidth={1.5} style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
                       <input
@@ -2875,8 +2553,8 @@ export default function DashboardApp({
                       {triageResult && (
                         <div
                           style={{
-                            padding: 14,
-                            borderRadius: 10,
+                            padding: 16,
+                            borderRadius: 12,
                             background: triageResult.tier === 'EMERGENCY' ? 'var(--negative-soft)' : 'var(--bg-page)',
                             border: `1px solid ${triageResult.tier === 'EMERGENCY' ? 'var(--negative)' : 'var(--border-hairline)'}`,
                           }}
@@ -2940,8 +2618,8 @@ export default function DashboardApp({
                             display: 'grid',
                             gridTemplateColumns: '1fr 1fr',
                             gap: 12,
-                            padding: 14,
-                            borderRadius: 10,
+                            padding: 16,
+                            borderRadius: 12,
                             background: 'var(--bg-page)',
                             border: '1px solid var(--border-hairline)',
                           }}
@@ -2998,7 +2676,7 @@ export default function DashboardApp({
                     }
                   />
 
-                  <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginBottom: 20 }}>
+                  <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', marginBottom: 20 }}>
                     <div style={{ position: 'relative', flex: 1, minWidth: 220 }}>
                       <Search size={15} strokeWidth={1.5} style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
                       <input
@@ -3199,8 +2877,8 @@ export default function DashboardApp({
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                     {visibleFeedPosts.map((post) => (
                       <Card key={post.id}>
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 12 }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 12 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
                             <UserAvatar name={post.name} size={36} />
                             <div>
                               <p style={{ fontSize: 14, fontWeight: 500, margin: 0 }}>{post.name}</p>
@@ -3359,9 +3037,9 @@ export default function DashboardApp({
                     {HEALTH_GROUPS.map((g) => {
                       const gJoined = joinedGroups[g.id] ?? g.joined;
                       return (
-                        <Card key={g.id} style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 14 }}>
+                        <Card key={g.id} style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 16 }}>
                           <div>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, marginBottom: 10 }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, marginBottom: 12 }}>
                               <div>
                                 <h4 style={{ fontSize: 15, fontWeight: 500, margin: 0 }}>{g.name}</h4>
                                 <span className="mono" style={{ fontSize: 11, color: 'var(--accent)' }}>{g.category}</span>
@@ -3372,7 +3050,7 @@ export default function DashboardApp({
                                   setJoinedGroups((prev) => ({ ...prev, [g.id]: !gJoined }));
                                   toast(gJoined ? `Left ${g.name}` : `Joined ${g.name}`);
                                 }}
-                                style={gJoined ? { ...btnSecondary, height: 30, padding: '0 12px', fontSize: 12 } : { ...btnPrimary, height: 30, padding: '0 12px', fontSize: 12 }}
+                                style={gJoined ? { ...btnSecondary, height: 32, padding: '0 12px', fontSize: 12 } : { ...btnPrimary, height: 32, padding: '0 12px', fontSize: 12 }}
                               >
                                 {gJoined ? 'Leave' : 'Join'}
                               </button>
@@ -3381,7 +3059,7 @@ export default function DashboardApp({
                           </div>
 
                           <div>
-                            <div style={{ padding: '10px 12px', borderRadius: 8, background: 'var(--bg-page)', border: '1px solid var(--border-hairline)', marginBottom: 10 }}>
+                            <div style={{ padding: '12px 12px', borderRadius: 8, background: 'var(--bg-page)', border: '1px solid var(--border-hairline)', marginBottom: 12 }}>
                               <p className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', margin: 0 }}>Current cohort goal</p>
                               <p style={{ fontSize: 12, fontWeight: 500, margin: '2px 0 0' }}>{g.challenge}</p>
                             </div>
@@ -3423,7 +3101,7 @@ export default function DashboardApp({
                         <Card key={job.id}>
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 16 }}>
                             <div style={{ flex: 1 }}>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 4 }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 4 }}>
                                 <h4 style={{ fontSize: 16, fontWeight: 500, margin: 0 }}>{job.title}</h4>
                                 {job.urgent && (
                                   <span className="mono" style={{ fontSize: 11, padding: '2px 8px', borderRadius: 4, background: 'var(--negative-soft)', color: 'var(--negative)' }}>
@@ -3497,7 +3175,7 @@ export default function DashboardApp({
                     subtitle="Filter local registered blood donors by blood group and city"
                   />
 
-                  <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginBottom: 20 }}>
+                  <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', marginBottom: 20 }}>
                     <div style={{ position: 'relative', flex: 1, minWidth: 200 }}>
                       <Search size={15} strokeWidth={1.5} style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
                       <input
@@ -3636,7 +3314,7 @@ export default function DashboardApp({
                               const doc = MOCK_DOCTORS_LIST.find((d) => String(d.id) === e.target.value);
                               if (doc) openChatWithSpecialist(doc);
                             }}
-                            style={{ ...inputBase, height: 34, fontSize: 12, cursor: 'pointer' }}
+                            style={{ ...inputBase, height: 36, fontSize: 12, cursor: 'pointer' }}
                           >
                             <option value="">+ Message a specialist...</option>
                             {MOCK_DOCTORS_LIST.map((d) => (
@@ -3670,8 +3348,8 @@ export default function DashboardApp({
                                 textAlign: 'left',
                                 display: 'flex',
                                 alignItems: 'center',
-                                gap: 10,
-                                padding: '12px 14px',
+                                gap: 12,
+                                padding: '12px 16px',
                                 border: 'none',
                                 borderBottom: '1px solid var(--border-hairline)',
                                 background: active ? 'var(--bg-raised)' : 'transparent',
@@ -3687,8 +3365,8 @@ export default function DashboardApp({
                                       position: 'absolute',
                                       bottom: 0,
                                       right: 0,
-                                      width: 9,
-                                      height: 9,
+                                      width: 8,
+                                      height: 8,
                                       borderRadius: '50%',
                                       background: 'var(--positive)',
                                       border: '2px solid var(--bg-card)',
@@ -3713,10 +3391,10 @@ export default function DashboardApp({
                                 <span
                                   className="mono"
                                   style={{
-                                    minWidth: 18,
-                                    height: 18,
-                                    padding: '0 5px',
-                                    borderRadius: 99,
+                                    minWidth: 20,
+                                    height: 20,
+                                    padding: '0 4px',
+                                    borderRadius: 999,
                                     background: 'var(--accent)',
                                     color: 'var(--accent-fg)',
                                     fontSize: 11,
@@ -3737,12 +3415,12 @@ export default function DashboardApp({
                     {(!isMobile || mobileDmThreadOpen) && (
                       <Card style={{ display: 'flex', flexDirection: 'column', padding: 0, overflow: 'hidden', minHeight: 420 }}>
                         <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border-hairline)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
                             {isMobile && (
                               <button
                                 type="button"
                                 onClick={() => setMobileDmThreadOpen(false)}
-                                style={{ ...btnSecondary, height: 30, padding: '0 10px', fontSize: 12 }}
+                                style={{ ...btnSecondary, height: 32, padding: '0 12px', fontSize: 12 }}
                               >
                                 Back
                               </button>
@@ -3755,7 +3433,7 @@ export default function DashboardApp({
                           </div>
                         </div>
 
-                        <div style={{ flex: 1, padding: 16, display: 'flex', flexDirection: 'column', gap: 10, overflowY: 'auto' }}>
+                        <div style={{ flex: 1, padding: 16, display: 'flex', flexDirection: 'column', gap: 12, overflowY: 'auto' }}>
                           {(conversations[activeChatContact] || []).map((msg, i) => (
                             <div key={i} style={{ display: 'flex', justifyContent: msg.sender === 'me' ? 'flex-end' : 'flex-start' }}>
                               <div
@@ -3839,6 +3517,21 @@ export default function DashboardApp({
                       <div>
                         <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>Display name</label>
                         <input type="text" value={userName} onChange={(e) => setUserName(e.target.value)} style={inputBase} />
+                      </div>
+                      <div>
+                        <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>Date of birth</label>
+                        <input
+                          type="date"
+                          max={getLocalDateKey()}
+                          value={userDob}
+                          onChange={(e) => {
+                            const nextDob = e.target.value;
+                            setUserDob(nextDob);
+                            const computed = calculateAgeFromDob(nextDob);
+                            if (computed !== null) setUserAge(computed);
+                          }}
+                          style={inputBase}
+                        />
                       </div>
                       <div>
                         <label style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>Age</label>
@@ -3998,9 +3691,9 @@ export default function DashboardApp({
           }}
         >
           {[
+            { id: 'chat', label: 'AI chat', icon: <MessageSquare size={18} strokeWidth={1.5} /> },
             { id: 'dashboard', label: 'Overview', icon: <LayoutDashboard size={18} strokeWidth={1.5} /> },
             { id: 'coach', label: 'Coach', icon: <Activity size={18} strokeWidth={1.5} /> },
-            { id: 'chat', label: 'AI chat', icon: <MessageSquare size={18} strokeWidth={1.5} /> },
             { id: 'doctors', label: 'Doctors', icon: <Stethoscope size={18} strokeWidth={1.5} /> },
             { id: 'market', label: 'Market', icon: <Pill size={18} strokeWidth={1.5} /> },
           ].map((tab) => {

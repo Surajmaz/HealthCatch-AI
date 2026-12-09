@@ -636,8 +636,8 @@ export function TelehealthVideoRoomModal({ doctor, patientName, onClose, onSaveS
               type="button"
               onClick={handleDownloadTranscript}
               style={{
-                height: 30,
-                padding: '0 10px',
+                height: 32,
+                padding: '0 12px',
                 borderRadius: 6,
                 border: '1px solid rgba(238,241,239,0.14)',
                 background: '#242928',
@@ -662,7 +662,7 @@ export function TelehealthVideoRoomModal({ doctor, patientName, onClose, onSaveS
               minHeight: 240,
               background: '#151817',
               borderRadius: 12,
-              padding: 14,
+              padding: 16,
               fontSize: 13,
               lineHeight: 1.6,
               color: '#eef1ef',
@@ -822,7 +822,7 @@ export function ShoppingCartDrawer({ cart, onClose, onUpdateQty, onRemove, onChe
             alignItems: 'center',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             <ShoppingCart size={18} strokeWidth={1.5} style={{ color: 'var(--text-secondary)' }} />
             <h3 style={{ fontSize: 16, fontWeight: 500, margin: 0 }}>Marketplace cart</h3>
             <span className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
@@ -1015,8 +1015,8 @@ export function SOSModal({ onClose }) {
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'center',
-                padding: '12px 14px',
-                borderRadius: 10,
+                padding: '12px 16px',
+                borderRadius: 12,
                 textDecoration: 'none',
                 background: 'var(--bg-page)',
                 border: '1px solid var(--border-hairline)',
