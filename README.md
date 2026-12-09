@@ -6,11 +6,11 @@ Personal health tracking, multimodal Gemini clinical guidance, live browser tele
 
 ## Features & Architecture
 
-- **Dashboard & Biometrics ([DashboardApp.jsx](frontend/src/components/DashboardApp.jsx))** — track hydration, daily steps, sleep hours, mood, allergies, and medications with per-user persistence (`localStorage` scoped per UID) and a rolling 7-day SVG activity chart.
-- **Multimodal AI Health Chat ([main.py](backend/main.py))** — Gemini chat (`gemini-3.5-flash-lite` primary with model fallback chain and built-in offline clinical guidance) supporting General, Symptoms, Counselor, and Nutrition modes plus file/image/PDF attachments up to 4 MB.
+- **Dashboard & Biometrics ([DashboardApp.jsx](frontend/src/components/DashboardApp.jsx))** — track hydration, daily steps, sleep hours, mood, allergies, and medications with per-user persistence (`localStorage` scoped per UID), a rolling 7-day SVG activity chart, and the **AI Health Assistant** positioned right at the top of the Overview.
+- **Multimodal AI Health Chat ([AiAssistantPanel.jsx](frontend/src/components/AiAssistantPanel.jsx), [main.py](backend/main.py))** — placed at the top of both the Landing Page hero and Dashboard Overview (and first in navigation), powered by Gemini (`gemini-3.5-flash-lite` primary with model fallback chain and built-in offline clinical guidance) supporting General, Symptoms, Counselor, and Nutrition modes plus file/image/PDF attachments up to 4 MB.
 - **Clinical Tools** — symptom urgency triage (`/api/symptom-triage`) with critical red-flag alerts and metabolic/cardio zone calculators (`/api/health-metrics`).
 - **Live Browser Telehealth & Medical Vault ([Modals.jsx](frontend/src/components/Modals.jsx))** — real `getUserMedia` camera/mic controls, screen sharing (`getDisplayMedia`), editable live visit notes saved into Medical Vault, plus uploaded file preview (`DocumentPreviewModal`) and original-file download.
-- **Strict Verification Gate ([App.jsx](frontend/src/App.jsx), [LandingPage.jsx](frontend/src/components/LandingPage.jsx))** — Email/Password accounts verify via stateless HMAC-signed 6-digit OTP (`/api/auth/send-otp`, `/api/auth/verify-otp`); Google Sign-In verifies via Firebase Email Link (`sendSignInLinkToEmail`); unverified member accounts stay blocked from dashboard access while Guest Demo mode remains available for previews.
+- **Strict Verification & DOB Gate ([App.jsx](frontend/src/App.jsx), [LandingPage.jsx](frontend/src/components/LandingPage.jsx))** — both Email/Password sign-up and Google Sign-In require Date of Birth (synced to profile and Supabase); Email/Password accounts verify via stateless HMAC-signed 6-digit OTP (`/api/auth/send-otp`, `/api/auth/verify-otp`) while Google Sign-In verifies via Firebase Email Link (`sendSignInLinkToEmail`); Guest Demo mode remains available for instant previews.
 - **14-Day Account Deletion Recovery & Stealth Admin Console ([AdminConsole.jsx](frontend/src/components/AdminConsole.jsx), [schema.sql](supabase/schema.sql))** — members can delete their account with a 14-day recoverable cooldown lock screen; expired records automatically purge PII; the Admin Console sits at a hidden route (`VITE_ADMIN_PATH`, zero UI links) and requires both an allowlisted Firebase email (`ADMIN_EMAILS`) and a rate-limited server passkey (`ADMIN_PASSKEY`).
 
 ---
@@ -26,11 +26,12 @@ HealthCatch-AI/
 ├── frontend/                    # Vercel Service: frontend (Vite + React)
 │   ├── src/
 │   │   ├── components/
-│   │   │   ├── AdminConsole.jsx # Lazy-loaded stealth operations ledger & inspector
-│   │   │   ├── DashboardApp.jsx # Workspace UI (15 sections + 14d deletion request)
-│   │   │   ├── LandingPage.jsx  # Landing page, OTP/Google link gate & domain diagnostics
-│   │   │   ├── Modals.jsx       # Telehealth video room, Vault preview/upload, booking, SOS
-│   │   │   └── ui.jsx           # Design system components & 7-day SVG activity chart
+│   │   │   ├── AdminConsole.jsx     # Lazy-loaded stealth operations ledger & inspector
+│   │   │   ├── AiAssistantPanel.jsx # Shared top-positioned AI chat widget & full chat view
+│   │   │   ├── DashboardApp.jsx     # Workspace UI (15 sections + top AI bot + 14d deletion)
+│   │   │   ├── LandingPage.jsx      # Landing page with top AI bot, DOB/OTP/Google link gate
+│   │   │   ├── Modals.jsx           # Telehealth video room, Vault preview/upload, booking, SOS
+│   │   │   └── ui.jsx               # Design system components & 7-day SVG activity chart
 │   │   ├── utils/
 │   │   │   ├── api.js           # Backend API client (chat, OTP, Supabase account & admin calls)
 │   │   │   ├── storage.js       # Per-UID local persistence, profile hydration, CSV/file helpers
@@ -131,31 +132,34 @@ Copy [backend/.env.example](backend/.env.example) to `backend/.env` and [fronten
 ## Local Installation & Running Guide
 
 ### Prerequisites
-- **Node.js 20+** and `npm`
+- **Node.js 20+** and `npm` (on Linux/macOS with Homebrew: `brew install node`)
 - **Python 3.11+** with `venv`
 - Optional: **Vercel CLI** (`npm i -g vercel`) to test production routing locally
 
 ### Method A: Separate Local Terminals (Recommended for Dev)
 
-1. **Install & start Backend:**
+1. **Install & start Backend (Terminal 1):**
    ```bash
    cd backend
-   python -m venv venv
+   python3 -m venv venv
    source venv/bin/activate      # Windows PowerShell: venv\Scripts\Activate.ps1
    pip install -r requirements.txt
-   cp .env.example .env          # Edit backend/.env with your keys
+   cp -n .env.example .env       # Edit backend/.env with your keys (optional for Guest Demo)
    uvicorn main:app --reload --port 8000
    ```
 
-2. **Install & start Frontend (in a second terminal):**
+2. **Install & start Frontend (Terminal 2):**
    ```bash
    cd frontend
    npm install
-   cp .env.example .env          # Edit frontend/.env with VITE_FIREBASE_* & VITE_ADMIN_PATH
+   cp -n .env.example .env       # Edit frontend/.env with VITE_FIREBASE_* & VITE_ADMIN_PATH
    npm run dev
    ```
 
-3. Visit `http://localhost:5173`. Vite automatically proxies `/api/*` to `http://127.0.0.1:8000`.
+3. **Open the App:**
+   - Public app & Guest Demo: `http://localhost:5173`
+   - Backend health check (via Vite proxy): `http://localhost:5173/api/health`
+   - Vite automatically proxies all `/api/*` requests to `http://127.0.0.1:8000`.
 
 ### Method B: Full Multi-Service Emulation with Vercel CLI
 ```bash
@@ -171,11 +175,36 @@ cd frontend && npm run lint && npm run build
 
 ---
 
-## Operating Account Governance & Stealth Admin Console
+## How to Access & Use the Stealth Admin Console
 
-- **Accessing the Admin Console:** No link appears anywhere in the UI. Navigate directly to `https://<your-domain><your-VITE_ADMIN_PATH>` (default: `/__hc-ops-vault`).
-- **Unlocking:**
-  1. Sign in with an account email included in `ADMIN_EMAILS`.
-  2. Enter `ADMIN_PASSKEY`. Sessions automatically lock after 30 minutes and lock out brute-force attempts (5 failures / 15 minutes → `HTTP 429`).
-- **Capabilities:** Search/filter/sort member accounts, export filtered records to CSV, inspect member details & audit logs, verify users, suspend/restore access, trigger 14-day cooldowns, sweep expired cooldowns, or purge data immediately.
-- **14-Day Account Deletion Recovery:** Any signed-in member requesting deletion from **Settings → Account deletion** (confirming `DELETE`) enters a 14-day lock screen showing days left and a **Recover my account** button. After 14 days, the account is automatically scrubbed and marked `purged`.
+The Admin Console has **zero links** in the public UI. It is only reachable by navigating directly to your configured hidden route.
+
+### 1. Required Configuration
+Before unlocking the Admin Console, make sure the following are set in `backend/.env` (or Vercel Environment Variables) and `frontend/.env`:
+
+- **Supabase (`backend/.env`):**
+  - Run [supabase/schema.sql](supabase/schema.sql) once in **Supabase Dashboard → SQL Editor**.
+  - Set `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`.
+- **Firebase Auth (`frontend/.env` + `backend/.env`):**
+  - Set `VITE_FIREBASE_*` in `frontend/.env` and `FIREBASE_WEB_API_KEY` in `backend/.env` (locally, `backend/main.py` also falls back to `VITE_FIREBASE_API_KEY` from `frontend/.env`).
+  - Make sure `localhost` / your production domain is added under **Firebase Console → Authentication → Settings → Authorized domains**.
+- **Admin Allowlist & Passkey (`backend/.env`):**
+  - `ADMIN_EMAILS=you@gmail.com` (comma-separated list of authorized Firebase account emails).
+  - `ADMIN_PASSKEY=<strong-random-passphrase>` (generate one locally with `python3 -c "import secrets; print(secrets.token_hex(24))"`).
+- **Hidden Route Path (`frontend/.env`, optional):**
+  - `VITE_ADMIN_PATH=/__hc-ops-vault` (default is `/__hc-ops-vault`; change to a custom secret path in production).
+
+### 2. Opening & Unlocking the Admin Panel
+1. **Navigate directly to the hidden URL:**
+   - **Local Dev:** `http://localhost:5173/__hc-ops-vault` (or `http://localhost:5173/#/__hc-ops-vault`)
+   - **Production:** `https://<your-domain>/<your-VITE_ADMIN_PATH>`
+2. **Step 1 — Identity Check:** Sign in with Email/Password or Google using an email included in `ADMIN_EMAILS`.
+3. **Step 2 — Server Passkey:** Enter your `ADMIN_PASSKEY` and click **Unlock account ledger**.
+   - Sessions auto-lock after **30 minutes** (live countdown shown in the header).
+   - Brute-force protection locks out an IP for **15 minutes** (`HTTP 429`) after **5 failed unlock attempts**.
+
+### 3. Admin Capabilities & 14-Day Account Deletion
+- **Account Ledger & Inspector:** Search by name, email, phone, or UID; filter by status (`All`, `Active`, `14d cooldown`, `Suspended`, `Purged`); sort by recent activity, soonest purge, or name; inspect DOB, age, gender, phone, auth provider, verification state, and purge date.
+- **Moderation & Lifecycle Actions:** Mark accounts verified, suspend or restore access, trigger a 14-day deletion cooldown, sweep expired cooldowns (`Sweep expired (14d+)`), or permanently purge PII (`Purge account data`).
+- **CSV Export & Audit Log:** Export filtered account rows to CSV and review actions taken during the active admin session.
+- **Member Self-Service Deletion Recovery:** Any signed-in member requesting deletion from **Settings → Account deletion** (confirming `DELETE`) enters a 14-day lock screen showing days remaining and a **Recover my account** button. After 14 days, the record is automatically scrubbed and marked `purged`.
