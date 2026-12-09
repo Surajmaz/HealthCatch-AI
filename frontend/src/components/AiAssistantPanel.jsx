@@ -34,9 +34,22 @@ export default function AiAssistantPanel({
   const [input, setInput] = useState('');
   const [file, setFile] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [isNarrow, setIsNarrow] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 640px)').matches
+      : false
+  );
   const threadRef = useRef(null);
   const inputRef = useRef(null);
   const prevMsgCountRef = useRef(messages.length);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined;
+    const mq = window.matchMedia('(max-width: 640px)');
+    const onChange = (e) => setIsNarrow(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
 
   useEffect(() => {
     const appended = messages.length > prevMsgCountRef.current;
@@ -81,15 +94,20 @@ export default function AiAssistantPanel({
     }
   };
 
+  const compactMobile = isMobile || isNarrow;
   const isFull = variant === 'full';
   const isHero = variant === 'hero';
-  const threadHeight = isFull ? undefined : isHero ? 216 : 196;
+  const threadHeight = isFull ? undefined : compactMobile ? 160 : isHero ? 216 : 196;
 
   return (
     <Card
       id={id}
       style={{
-        padding: isFull ? 20 : 16,
+        padding: compactMobile ? 12 : isFull ? 20 : 16,
+        minWidth: 0,
+        width: '100%',
+        maxWidth: '100%',
+        overflow: 'hidden',
         display: 'flex',
         flexDirection: 'column',
         gap: 12,
@@ -97,8 +115,8 @@ export default function AiAssistantPanel({
       }}
     >
       {/* Header Row */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, minWidth: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0, flex: '1 1 200px' }}>
           <div
             style={{
               width: 32,
@@ -114,8 +132,8 @@ export default function AiAssistantPanel({
           >
             <Bot size={16} strokeWidth={1.5} />
           </div>
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '4px 8px' }}>
               <h3 style={{ fontSize: isFull ? 18 : 15, fontWeight: 500, margin: 0 }}>
                 AI Health Assistant
               </h3>
@@ -148,15 +166,17 @@ export default function AiAssistantPanel({
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', maxWidth: '100%' }}>
           <div
             style={{
-              display: 'inline-flex',
+              display: 'flex',
+              flexWrap: 'wrap',
               gap: 4,
               background: 'var(--bg-raised)',
               padding: 4,
               borderRadius: 8,
               border: '1px solid var(--border-hairline)',
+              maxWidth: '100%',
             }}
           >
             {CHAT_MODES.map((m) => {
@@ -168,7 +188,7 @@ export default function AiAssistantPanel({
                   onClick={() => setMode(m.id)}
                   style={{
                     height: 28,
-                    padding: '0 10px',
+                    padding: compactMobile ? '0 8px' : '0 10px',
                     borderRadius: 6,
                     border: 'none',
                     background: active ? 'var(--bg-card)' : 'transparent',
@@ -240,7 +260,7 @@ export default function AiAssistantPanel({
       </div>
 
       {/* Quick Prompt Chips */}
-      <div style={{ display: 'flex', gap: 8, overflowX: 'auto', paddingBottom: 4 }}>
+      <div className="hc-scroll" style={{ display: 'flex', gap: 8, overflowX: 'auto', maxWidth: '100%', minWidth: 0, paddingBottom: 4 }}>
         {QUICK_PROMPTS.map((promptText) => (
           <button
             key={promptText}
@@ -274,7 +294,8 @@ export default function AiAssistantPanel({
         style={{
           ...(isFull ? { flex: 1, minHeight: 240 } : { height: threadHeight }),
           overflowY: 'auto',
-          padding: 16,
+          minWidth: 0,
+          padding: compactMobile ? 12 : 16,
           borderRadius: 12,
           background: 'var(--bg-page)',
           border: '1px solid var(--border-hairline)',
@@ -284,7 +305,7 @@ export default function AiAssistantPanel({
         }}
       >
         {messages.map((msg, i) => (
-          <div key={i} style={{ display: 'flex', justifyContent: msg.sender === 'user' ? 'flex-end' : 'flex-start', gap: 8 }}>
+          <div key={i} style={{ display: 'flex', justifyContent: msg.sender === 'user' ? 'flex-end' : 'flex-start', gap: 8, minWidth: 0 }}>
             {msg.sender === 'bot' && (
               <div
                 style={{
@@ -302,16 +323,18 @@ export default function AiAssistantPanel({
                 <Bot size={15} strokeWidth={1.5} />
               </div>
             )}
-            <div style={{ maxWidth: '84%' }}>
+            <div style={{ maxWidth: compactMobile ? '88%' : '84%', minWidth: 0 }}>
               <div
                 style={{
-                  padding: '12px 16px',
+                  padding: compactMobile ? '12px 12px' : '12px 16px',
                   borderRadius: 12,
                   background: msg.sender === 'user' ? 'var(--accent)' : 'var(--bg-card)',
                   color: msg.sender === 'user' ? 'var(--accent-fg)' : 'var(--text-primary)',
                   border: msg.sender === 'user' ? 'none' : '1px solid var(--border-hairline)',
                   fontSize: 13.5,
                   lineHeight: 1.55,
+                  overflowWrap: 'anywhere',
+                  wordBreak: 'break-word',
                 }}
               >
                 {msg.sender === 'bot' ? <FormattedText text={msg.text} /> : msg.text}
@@ -383,7 +406,7 @@ export default function AiAssistantPanel({
       )}
 
       {/* Input Row */}
-      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', minWidth: 0, width: '100%' }}>
         <label
           style={{
             width: 40,
@@ -420,7 +443,7 @@ export default function AiAssistantPanel({
         <input
           ref={inputRef}
           type="text"
-          placeholder="Ask about symptoms, labs, or nutrition"
+          placeholder={compactMobile ? 'Ask about symptoms or labs' : 'Ask about symptoms, labs, or nutrition'}
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
@@ -431,6 +454,8 @@ export default function AiAssistantPanel({
           }}
           style={{
             flex: 1,
+            minWidth: 0,
+            width: '100%',
             height: 40,
             borderRadius: 8,
             border: '1px solid var(--border-strong)',
@@ -447,7 +472,7 @@ export default function AiAssistantPanel({
           disabled={isLoading || (!input.trim() && !file)}
           style={{
             height: 40,
-            padding: '0 16px',
+            padding: compactMobile ? '0 12px' : '0 16px',
             borderRadius: 8,
             border: 'none',
             background: 'var(--accent)',
@@ -465,7 +490,7 @@ export default function AiAssistantPanel({
         >
           <Send size={15} strokeWidth={1.5} />
           <span>Send</span>
-          {!isMobile && (
+          {!compactMobile && (
             <kbd
               className="mono"
               style={{

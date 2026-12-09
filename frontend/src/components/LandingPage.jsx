@@ -982,7 +982,7 @@ export default function LandingPage({
             zIndex: 1,
             maxWidth: 1160,
             margin: '0 auto',
-            padding: 'clamp(32px, 5vw, 56px) 24px 0',
+            padding: 'clamp(24px, 5vw, 56px) clamp(16px, 4vw, 24px) 0',
           }}
         >
           <div className="hc-hero-split">
@@ -990,6 +990,7 @@ export default function LandingPage({
               initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.36, ease: [0.22, 1, 0.36, 1] }}
+              style={{ minWidth: 0 }}
             >
               <h1
                 style={{
@@ -1061,6 +1062,7 @@ export default function LandingPage({
               initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.4, delay: 0.05, ease: [0.22, 1, 0.36, 1] }}
+              style={{ minWidth: 0 }}
             >
               <AiAssistantPanel
                 id="hero-ai-bot"

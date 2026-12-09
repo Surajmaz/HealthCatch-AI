@@ -139,6 +139,10 @@ textarea:focus-visible {
   align-items: center;
 }
 
+.hc-hero-split > * {
+  min-width: 0;
+}
+
 .hc-two-col-asymmetric {
   display: grid;
   grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);

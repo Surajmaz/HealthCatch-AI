@@ -162,14 +162,33 @@ export default function AdminConsole({ isDarkMode, setIsDarkMode }) {
 
   const handleAdminEmailSignIn = async (e) => {
     e.preventDefault();
-    if (!auth || !emailInput.trim() || !passwordInput) return;
+    if (!auth) {
+      setGateError(
+        'Firebase Auth is not configured (VITE_FIREBASE_API_KEY is empty in frontend/.env). Add your Firebase Web SDK keys to frontend/.env and restart Vite.'
+      );
+      return;
+    }
+    if (!emailInput.trim() || !passwordInput) {
+      setGateError('Enter both your Firebase admin email and password.');
+      return;
+    }
     setGateError('');
     setIsBusy(true);
     try {
-      await signInWithEmailAndPassword(auth, emailInput.trim(), passwordInput);
+      const cred = await signInWithEmailAndPassword(auth, emailInput.trim(), passwordInput);
+      setFirebaseUser(cred.user);
       setPasswordInput('');
     } catch (err) {
-      setGateError(err.message?.replace('Firebase: ', '') || 'Sign-in failed.');
+      const code = err?.code || '';
+      if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+        setGateError(
+          'Incorrect Firebase email or password. Step 1 uses your Firebase account password (server ADMIN_PASSKEY is checked on Step 2), or sign in with Google if your admin account uses Google.'
+        );
+      } else if (code === 'auth/operation-not-allowed') {
+        setGateError('Email/Password sign-in is disabled in Firebase Console -> Authentication -> Sign-in method.');
+      } else {
+        setGateError(err.message?.replace('Firebase: ', '') || 'Sign-in failed.');
+      }
     } finally {
       setIsBusy(false);
     }
@@ -177,13 +196,14 @@ export default function AdminConsole({ isDarkMode, setIsDarkMode }) {
 
   const handleAdminGoogleSignIn = async () => {
     if (!auth || !provider) {
-      setGateError('Firebase auth is not configured on this environment.');
+      setGateError('Firebase Auth is not configured (VITE_FIREBASE_API_KEY is empty in frontend/.env). Add your Firebase Web SDK keys to frontend/.env and restart Vite.');
       return;
     }
     setGateError('');
     setIsBusy(true);
     try {
-      await signInWithPopup(auth, provider);
+      const cred = await signInWithPopup(auth, provider);
+      setFirebaseUser(cred.user);
     } catch (err) {
       if (err?.code !== 'auth/popup-closed-by-user') {
         const host = typeof window !== 'undefined' ? window.location.hostname : '';
@@ -447,6 +467,24 @@ export default function AdminConsole({ isDarkMode, setIsDarkMode }) {
           <p style={{ fontSize: 13, color: 'var(--text-secondary)', margin: '0 0 20px', lineHeight: 1.5 }}>
             Protected by server email allowlist verification, passkey check, and IP brute-force lockout.
           </p>
+
+          {!auth && (
+            <div
+              style={{
+                background: 'var(--warning-soft)',
+                border: '1px solid var(--warning)',
+                color: 'var(--text-primary)',
+                padding: '12px 12px',
+                borderRadius: 8,
+                marginBottom: 16,
+                fontSize: 12,
+                lineHeight: 1.5,
+              }}
+            >
+              <strong>Firebase setup required:</strong> Add your <span className="mono">VITE_FIREBASE_*</span> keys in{' '}
+              <span className="mono">frontend/.env</span> and restart Vite so Step 1 email or Google sign-in can verify your admin identity.
+            </div>
+          )}
 
           {gateError && (
             <div
