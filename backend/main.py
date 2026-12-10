@@ -628,25 +628,29 @@ def _deliver_otp_email(to_email: str, full_name: str, otp_code: str) -> str:
         f"<p style='color:#4d5752;font-size:13px'>This code expires in 10 minutes.</p></div>"
     )
 
+    resend_error = None
     if RESEND_API_KEY:
-        resp = requests.post(
-            "https://api.resend.com/emails",
-            headers={
-                "Authorization": f"Bearer {RESEND_API_KEY}",
-                "Content-Type": "application/json",
-            },
-            json={
-                "from": RESEND_FROM,
-                "to": [to_email],
-                "subject": subject,
-                "text": text_body,
-                "html": html_body,
-            },
-            timeout=10,
-        )
-        if resp.status_code >= 400:
-            raise RuntimeError(f"Resend delivery failed ({resp.status_code}): {resp.text[:200]}")
-        return "resend"
+        try:
+            resp = requests.post(
+                "https://api.resend.com/emails",
+                headers={
+                    "Authorization": f"Bearer {RESEND_API_KEY}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "from": RESEND_FROM,
+                    "to": [to_email],
+                    "subject": subject,
+                    "text": text_body,
+                    "html": html_body,
+                },
+                timeout=10,
+            )
+            if resp.status_code < 400:
+                return "resend"
+            resend_error = f"Resend delivery failed ({resp.status_code}): {resp.text[:200]}"
+        except Exception as exc:
+            resend_error = f"Resend request error: {exc}"
 
     if SMTP_HOST and SMTP_USER and SMTP_PASS:
         msg = EmailMessage()
@@ -666,9 +670,19 @@ def _deliver_otp_email(to_email: str, full_name: str, otp_code: str) -> str:
                 server.send_message(msg)
         return "smtp"
 
+    if resend_error:
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                f"{resend_error}. Resend free tier requires verifying your own custom domain "
+                "(free .vercel.app domains cannot be verified). Configure Gmail/Brevo SMTP in backend/.env "
+                "or verify with Firebase Email Verification."
+            ),
+        )
+
     raise HTTPException(
         status_code=503,
-        detail="Email OTP delivery is not configured on the server. Set RESEND_API_KEY or SMTP_HOST/SMTP_USER/SMTP_PASS.",
+        detail="Email OTP delivery is not configured on the server. Set SMTP_HOST/SMTP_USER/SMTP_PASS (Gmail App Password or Brevo) or use Firebase Email Verification.",
     )
 
 
@@ -871,6 +885,7 @@ def _purge_account_row_sync(uid: str, reason: str = "14-day cooldown expired") -
         "phone": "",
         "dob": "",
         "age": None,
+        "blood_group": "",
         "deletion_reason": reason[:240],
         "updated_at": now_iso,
     }
@@ -919,6 +934,7 @@ async def sync_account_profile(
     dob: str = Form(""),
     age: str = Form(""),
     gender: str = Form(""),
+    blood_group: str = Form(""),
     auth_provider: str = Form(""),
     verified: str = Form("false"),
     verified_method: str = Form(""),
@@ -958,6 +974,7 @@ async def sync_account_profile(
             "dob": dob.strip() or (existing or {}).get("dob", ""),
             "age": parsed_age if parsed_age is not None else (existing or {}).get("age"),
             "gender": (gender.strip() or (existing or {}).get("gender") or "unspecified"),
+            "blood_group": (blood_group.strip() or (existing or {}).get("blood_group", "")),
             "auth_provider": (auth_provider.strip() or (existing or {}).get("auth_provider") or "password"),
             "verified": merged_verified,
             "verified_method": merged_method,

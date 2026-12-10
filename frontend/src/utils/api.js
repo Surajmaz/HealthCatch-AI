@@ -150,6 +150,7 @@ export async function syncMemberAccount(idToken, profile = {}) {
     form.append('dob', profile.dob || '');
     form.append('age', profile.age ? String(profile.age) : '');
     form.append('gender', profile.gender || '');
+    form.append('blood_group', profile.bloodGroup || '');
     form.append('auth_provider', profile.authProvider || '');
     form.append('verified', profile.verified ? 'true' : 'false');
     form.append('verified_method', profile.verifiedMethod || '');
