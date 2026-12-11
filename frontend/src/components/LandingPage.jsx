@@ -22,6 +22,7 @@ import { INITIAL_AI_MESSAGE, BLOOD_GROUP_OPTIONS } from '../data/mockData';
 import { BrandMark, Card, GoogleIcon, InputField, SectionHeader } from './ui';
 import {
   apiUrl,
+  checkEmailAuthenticity,
   fetchApiHealth,
   syncMemberAccount,
   fetchMemberAccountStatus,
@@ -211,6 +212,8 @@ export default function LandingPage({
   const [googleVerifyTarget, setGoogleVerifyTarget] = useState(null);
   const [googleLinkSent, setGoogleLinkSent] = useState(false);
   const [emailLinkConfirmInput, setEmailLinkConfirmInput] = useState('');
+  const [suggestedEmailFix, setSuggestedEmailFix] = useState('');
+  const [isCheckingEmail, setIsCheckingEmail] = useState(false);
   const [authError, setAuthError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
   const [isAuthLoading, setIsAuthLoading] = useState(false);
@@ -284,10 +287,27 @@ export default function LandingPage({
     document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' });
   };
 
+  const assertAuthenticEmail = async (targetEmail, targetName = '', context = 'signup') => {
+    setIsCheckingEmail(true);
+    try {
+      const emailCheck = await checkEmailAuthenticity(targetEmail, targetName, context);
+      if (emailCheck && emailCheck.allowed === false) {
+        setSuggestedEmailFix(emailCheck.suggested_email || '');
+        throw new Error(
+          emailCheck.reason || 'Temporary, disposable, or invalid email addresses are not permitted.'
+        );
+      }
+      setSuggestedEmailFix('');
+    } finally {
+      setIsCheckingEmail(false);
+    }
+  };
+
   const sendFirebaseEmailVerificationFallback = async (target, reasonNote = '') => {
     if (!auth?.currentUser) {
       throw new Error(reasonNote || 'Could not send verification email.');
     }
+    await assertAuthenticEmail(target.email, target.displayName || '', 'otp');
     setOtpTarget(target);
     setFirebaseVerifyFallback(true);
     setAuthView('verify-firebase-email');
@@ -815,6 +835,7 @@ export default function LandingPage({
     setGoogleGender(null);
     setGoogleBloodGroup(null);
     setFirebaseVerifyFallback(false);
+    setSuggestedEmailFix('');
     setOtpChallengeToken('');
     setOtpTarget(null);
     setGoogleVerifyTarget(null);
@@ -829,6 +850,7 @@ export default function LandingPage({
     e.preventDefault();
     setAuthError('');
     setSuccessMsg('');
+    setSuggestedEmailFix('');
     setIsAuthLoading(true);
 
     try {
@@ -840,6 +862,7 @@ export default function LandingPage({
 
       if (authView === 'reset') {
         if (!email.trim()) throw new Error('Enter your email address to reset your password.');
+        await assertAuthenticEmail(email.trim(), '', 'reset');
         await sendPasswordResetEmail(auth, email.trim());
         setSuccessMsg('Password reset instructions sent. Check your inbox.');
         return;
@@ -920,6 +943,8 @@ export default function LandingPage({
         }
         if (password !== confirmPassword) throw new Error('Passwords do not match.');
         if (password.length < 6) throw new Error('Password must be at least 6 characters.');
+
+        await assertAuthenticEmail(trimmedEmail, trimmedName, 'signup');
 
         writePendingSignup({
           fullName: trimmedName,
@@ -1763,7 +1788,30 @@ export default function LandingPage({
                 fontSize: 13,
               }}
             >
-              {visibleAuthError}
+              <div>{visibleAuthError}</div>
+              {suggestedEmailFix && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEmail(suggestedEmailFix);
+                    setSuggestedEmailFix('');
+                    setAuthError('');
+                  }}
+                  style={{
+                    marginTop: 8,
+                    padding: '6px 10px',
+                    borderRadius: 6,
+                    border: '1px solid var(--border-strong)',
+                    background: 'var(--bg-card)',
+                    color: 'var(--text-primary)',
+                    fontSize: 12,
+                    fontWeight: 500,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Use {suggestedEmailFix}
+                </button>
+              )}
             </div>
           )}
 
@@ -2189,9 +2237,28 @@ export default function LandingPage({
               type="email"
               placeholder="Email address"
               value={email}
-              onChange={(e) => setEmail(e.target.value)}
+              onChange={(e) => {
+                setEmail(e.target.value);
+                if (suggestedEmailFix) setSuggestedEmailFix('');
+              }}
               required
             />
+            {authView === 'signup' && (
+              <p
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  fontSize: 11.5,
+                  color: 'var(--text-muted)',
+                  margin: '-4px 0 12px',
+                  lineHeight: 1.4,
+                }}
+              >
+                <ShieldCheck size={13} strokeWidth={1.6} style={{ flexShrink: 0, color: 'var(--accent)' }} />
+                <span>Protected by AI fake-email guard — permanent personal, work, or school email required.</span>
+              </p>
+            )}
 
             {authView !== 'reset' && (
               <InputField
@@ -2223,6 +2290,7 @@ export default function LandingPage({
                     setAuthView('reset');
                     setAuthError('');
                     setSuccessMsg('');
+                    setSuggestedEmailFix('');
                   }}
                   style={{
                     background: 'none',
@@ -2254,7 +2322,9 @@ export default function LandingPage({
               }}
             >
               {isAuthLoading
-                ? 'Please wait...'
+                ? isCheckingEmail
+                  ? 'Verifying email with AI...'
+                  : 'Please wait...'
                 : authView === 'login'
                 ? 'Sign in'
                 : authView === 'signup'
@@ -2319,6 +2389,7 @@ export default function LandingPage({
                 setAuthView(authView === 'login' ? 'signup' : 'login');
                 setAuthError('');
                 setSuccessMsg('');
+                setSuggestedEmailFix('');
               }}
               style={{
                 background: 'none',
