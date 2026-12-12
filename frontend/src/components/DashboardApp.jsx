@@ -263,19 +263,6 @@ export default function DashboardApp({
   const [sleepHours, setSleepHours] = usePersistentState(`${storagePrefix}_sleep_${todayKey}`, 7.5);
   const [activeCalories, setActiveCalories] = usePersistentState(`${storagePrefix}_cals_${todayKey}`, 540);
 
-  const passportQrPayload = useMemo(() => {
-    const lines = [
-      'HEALTHCATCH AI — EMERGENCY PASSPORT',
-      'ID: #HC-9482',
-      `Name: ${userName || 'Patient'}`,
-      `Age: ${userAge}${userDob ? ` | DOB: ${userDob}` : ''}`,
-      `Blood Group: ${userBloodGroup || 'Not set'}`,
-      `Allergies: ${allergies.length ? allergies.join(', ') : 'None listed'}`,
-      `Emergency Contact: ${userEmergencyContact || 'Not set'}`,
-    ];
-    return lines.join('\n').slice(0, 420);
-  }, [userName, userAge, userDob, userBloodGroup, allergies, userEmergencyContact]);
-
   // Rolling 7-day history built from persisted calendar keys + Today's live values
   const weeklyHistory = useMemo(() => {
     const baselineSteps = [6820, 8240, 7410, 9180, 6150, 9640];
@@ -310,6 +297,19 @@ export default function DashboardApp({
   const [medications, setMedications] = usePersistentState(`${storagePrefix}_meds`, INITIAL_MEDICATIONS);
   const [allergies, setAllergies] = usePersistentState(`${storagePrefix}_allergies`, ['Penicillin', 'Peanuts', 'Dust Mites']);
   const [newAllergyInput, setNewAllergyInput] = useState('');
+
+  const passportQrPayload = useMemo(() => {
+    const lines = [
+      'HEALTHCATCH AI — EMERGENCY PASSPORT',
+      'ID: #HC-9482',
+      `Name: ${userName || 'Patient'}`,
+      `Age: ${userAge}${userDob ? ` | DOB: ${userDob}` : ''}`,
+      `Blood Group: ${userBloodGroup || 'Not set'}`,
+      `Allergies: ${allergies.length ? allergies.join(', ') : 'None listed'}`,
+      `Emergency Contact: ${userEmergencyContact || 'Not set'}`,
+    ];
+    return lines.join('\n').slice(0, 420);
+  }, [userName, userAge, userDob, userBloodGroup, allergies, userEmergencyContact]);
 
   // Dynamic Health Score (derived directly from logged vitals)
   const healthScore = useMemo(() => {
