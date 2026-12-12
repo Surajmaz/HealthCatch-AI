@@ -1,53 +1,27 @@
-// Deterministic 21x21 visual matrix with standard 7x7 finder patterns
+import QRCode from 'qrcode';
+
+// Standards-compliant ISO/IEC 18004 QR bit matrix generator
 export function buildQrMatrix(payload) {
-  const size = 21;
-  const grid = Array.from({ length: size }, () => Array(size).fill(0));
+  const text = String(payload || 'HC-9482').slice(0, 600);
+  const qr = QRCode.create(text, { errorCorrectionLevel: 'M' });
+  const { size, data } = qr.modules;
 
-  const placeFinder = (row0, col0) => {
-    for (let r = 0; r < 7; r += 1) {
-      for (let c = 0; c < 7; c += 1) {
-        const isBorder = r === 0 || r === 6 || c === 0 || c === 6;
-        const isCenter = r >= 2 && r <= 4 && c >= 2 && c <= 4;
-        grid[row0 + r][col0 + c] = isBorder || isCenter ? 1 : 0;
-      }
-    }
-  };
+  return Array.from({ length: size }, (_, r) =>
+    Array.from({ length: size }, (__, c) => (data[r * size + c] ? 1 : 0))
+  );
+}
 
-  placeFinder(0, 0);
-  placeFinder(0, size - 7);
-  placeFinder(size - 7, 0);
-
-  // Timing strips
-  for (let i = 8; i < size - 8; i += 1) {
-    const bit = i % 2 === 0 ? 1 : 0;
-    grid[6][i] = bit;
-    grid[i][6] = bit;
-  }
-
-  // Deterministic hash stream from payload
-  let seed = 2166136261;
-  for (let i = 0; i < payload.length; i += 1) {
-    seed ^= payload.charCodeAt(i);
-    seed = Math.imul(seed, 16777619);
-  }
-
-  const inFinderOrMargin = (r, c) =>
-    (r < 8 && c < 8) ||
-    (r < 8 && c >= size - 8) ||
-    (r >= size - 8 && c < 8) ||
-    r === 6 ||
-    c === 6;
-
-  for (let r = 0; r < size; r += 1) {
-    for (let c = 0; c < size; c += 1) {
-      if (inFinderOrMargin(r, c)) continue;
-      seed ^= (r * 31 + c * 17 + 7);
-      seed = Math.imul(seed, 16777619);
-      grid[r][c] = (seed >>> 28) & 1;
-    }
-  }
-
-  return grid;
+export async function generateQrPngDataUrl(payload, width = 512) {
+  const text = String(payload || 'HC-9482').slice(0, 600);
+  return QRCode.toDataURL(text, {
+    errorCorrectionLevel: 'M',
+    width,
+    margin: 4,
+    color: {
+      dark: '#111614',
+      light: '#ffffff',
+    },
+  });
 }
 
 // Lightweight Web Audio API soundscape generator
