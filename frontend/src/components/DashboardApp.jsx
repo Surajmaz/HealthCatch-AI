@@ -31,7 +31,7 @@ import {
   downloadTextFile,
   downloadDataUrl,
 } from '../utils/storage';
-import { soundEngine, generateQrPngDataUrl } from '../utils/qr';
+import { soundEngine, generateQrPngDataUrl, buildPassportShareUrl } from '../utils/qr';
 import {
   INITIAL_AI_MESSAGE,
   BLOOD_GROUP_OPTIONS,
@@ -298,18 +298,19 @@ export default function DashboardApp({
   const [allergies, setAllergies] = usePersistentState(`${storagePrefix}_allergies`, ['Penicillin', 'Peanuts', 'Dust Mites']);
   const [newAllergyInput, setNewAllergyInput] = useState('');
 
-  const passportQrPayload = useMemo(() => {
-    const lines = [
-      'HEALTHCATCH AI — EMERGENCY PASSPORT',
-      'ID: #HC-9482',
-      `Name: ${userName || 'Patient'}`,
-      `Age: ${userAge}${userDob ? ` | DOB: ${userDob}` : ''}`,
-      `Blood Group: ${userBloodGroup || 'Not set'}`,
-      `Allergies: ${allergies.length ? allergies.join(', ') : 'None listed'}`,
-      `Emergency Contact: ${userEmergencyContact || 'Not set'}`,
-    ];
-    return lines.join('\n').slice(0, 420);
-  }, [userName, userAge, userDob, userBloodGroup, allergies, userEmergencyContact]);
+  const passportQrPayload = useMemo(
+    () =>
+      buildPassportShareUrl({
+        id: 'HC-9482',
+        name: userName || 'Patient',
+        age: userAge,
+        dob: userDob,
+        bloodGroup: userBloodGroup || 'Not set',
+        allergies,
+        emergencyContact: userEmergencyContact || '',
+      }),
+    [userName, userAge, userDob, userBloodGroup, allergies, userEmergencyContact]
+  );
 
   // Dynamic Health Score (derived directly from logged vitals)
   const healthScore = useMemo(() => {
@@ -1698,16 +1699,25 @@ export default function DashboardApp({
                       <div style={{ padding: 10, background: '#ffffff', borderRadius: 12, border: '1px solid var(--border-hairline)' }}>
                         <QrMatrixSvg
                           value={passportQrPayload}
-                          size={160}
+                          size={172}
                         />
                       </div>
                       <div>
                         <h4 style={{ fontSize: 15, fontWeight: 500, margin: 0 }}>Emergency summary QR</h4>
                         <p style={{ fontSize: 12, color: 'var(--text-secondary)', margin: '4px 0 0', maxWidth: 260 }}>
-                          Scan with any phone camera to view your name, blood type, allergies, and emergency phone
+                          Scan with any phone camera to open your live Emergency Health Passport card
                         </p>
                       </div>
                       <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 8, marginTop: 4 }}>
+                        <a
+                          href={passportQrPayload}
+                          target="_blank"
+                          rel="noreferrer"
+                          style={{ ...btnSecondary, textDecoration: 'none' }}
+                        >
+                          <Eye size={15} strokeWidth={1.5} />
+                          <span>Open card</span>
+                        </a>
                         <button
                           type="button"
                           onClick={async () => {

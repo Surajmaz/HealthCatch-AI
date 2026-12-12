@@ -1,8 +1,77 @@
 import QRCode from 'qrcode';
 
+function toBase64Url(text) {
+  const bytes = new TextEncoder().encode(text);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function fromBase64Url(token) {
+  const norm = token.replace(/-/g, '+').replace(/_/g, '/');
+  const pad = norm.length % 4 ? '='.repeat(4 - (norm.length % 4)) : '';
+  const binary = atob(norm + pad);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+export function buildPassportShareUrl(passport = {}, originOverride = '') {
+  const cleanAllergies = Array.isArray(passport.allergies)
+    ? passport.allergies.map((item) => String(item || '').trim()).filter(Boolean).slice(0, 12)
+    : [];
+  const compact = {
+    v: 1,
+    id: String(passport.id || 'HC-9482').slice(0, 24),
+    n: String(passport.name || 'Patient').slice(0, 64),
+    a: passport.age ? Number(passport.age) || '' : '',
+    d: String(passport.dob || '').slice(0, 20),
+    b: String(passport.bloodGroup || '').slice(0, 32),
+    al: cleanAllergies,
+    c: String(passport.emergencyContact || '').slice(0, 32),
+  };
+  const token = toBase64Url(JSON.stringify(compact));
+  const origin =
+    originOverride ||
+    (typeof window !== 'undefined' && window.location?.origin) ||
+    'https://healthcatch-ai.vercel.app';
+  return `${origin.replace(/\/+$/, '')}/?passport=${token}`;
+}
+
+export function parsePassportShareToken(searchOrUrl = '') {
+  if (!searchOrUrl || typeof searchOrUrl !== 'string') return null;
+  try {
+    const queryPart = searchOrUrl.includes('?')
+      ? searchOrUrl.slice(searchOrUrl.indexOf('?'))
+      : searchOrUrl.startsWith('passport=')
+      ? `?${searchOrUrl}`
+      : searchOrUrl;
+    const params = new URLSearchParams(queryPart);
+    const token = params.get('passport');
+    if (!token) return null;
+    const parsed = JSON.parse(fromBase64Url(token));
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      id: String(parsed.id || 'HC-9482'),
+      name: String(parsed.n || 'Patient'),
+      age: parsed.a ? Number(parsed.a) || '' : '',
+      dob: String(parsed.d || ''),
+      bloodGroup: String(parsed.b || 'Not set'),
+      allergies: Array.isArray(parsed.al) ? parsed.al.map((x) => String(x)).filter(Boolean) : [],
+      emergencyContact: String(parsed.c || ''),
+    };
+  } catch {
+    return null;
+  }
+}
+
 // Standards-compliant ISO/IEC 18004 QR bit matrix generator
 export function buildQrMatrix(payload) {
-  const text = String(payload || 'HC-9482').slice(0, 600);
+  const text = String(payload || 'HC-9482').slice(0, 900);
   const qr = QRCode.create(text, { errorCorrectionLevel: 'M' });
   const { size, data } = qr.modules;
 
@@ -12,7 +81,7 @@ export function buildQrMatrix(payload) {
 }
 
 export async function generateQrPngDataUrl(payload, width = 512) {
-  const text = String(payload || 'HC-9482').slice(0, 600);
+  const text = String(payload || 'HC-9482').slice(0, 900);
   return QRCode.toDataURL(text, {
     errorCorrectionLevel: 'M',
     width,
