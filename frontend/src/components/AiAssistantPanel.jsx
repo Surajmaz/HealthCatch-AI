@@ -54,7 +54,14 @@ export default function AiAssistantPanel({
   useEffect(() => {
     const appended = messages.length > prevMsgCountRef.current;
     if ((appended || isLoading) && threadRef.current) {
-      threadRef.current.scrollTop = threadRef.current.scrollHeight;
+      if (typeof threadRef.current.scrollTo === 'function') {
+        threadRef.current.scrollTo({
+          top: threadRef.current.scrollHeight,
+          behavior: appended ? 'smooth' : 'auto',
+        });
+      } else {
+        threadRef.current.scrollTop = threadRef.current.scrollHeight;
+      }
     }
     prevMsgCountRef.current = messages.length;
   }, [messages.length, isLoading]);
@@ -148,6 +155,7 @@ export default function AiAssistantPanel({
                 }}
               >
                 <span
+                  className="hc-pulse-dot"
                   style={{
                     width: 6,
                     height: 6,
@@ -305,7 +313,11 @@ export default function AiAssistantPanel({
         }}
       >
         {messages.map((msg, i) => (
-          <div key={i} style={{ display: 'flex', justifyContent: msg.sender === 'user' ? 'flex-end' : 'flex-start', gap: 8, minWidth: 0 }}>
+          <div
+            key={i}
+            className={i > 0 ? 'hc-enter' : undefined}
+            style={{ display: 'flex', justifyContent: msg.sender === 'user' ? 'flex-end' : 'flex-start', gap: 8, minWidth: 0 }}
+          >
             {msg.sender === 'bot' && (
               <div
                 style={{
@@ -354,7 +366,7 @@ export default function AiAssistantPanel({
         ))}
 
         {isLoading && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div className="hc-enter" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <div
               style={{
                 width: 28,
@@ -369,16 +381,21 @@ export default function AiAssistantPanel({
             >
               <Bot size={15} strokeWidth={1.5} />
             </div>
-            <span className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-              Generating response...
-            </span>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <span className="hc-typing-dot" style={{ animationDelay: '0ms' }} />
+              <span className="hc-typing-dot" style={{ animationDelay: '150ms' }} />
+              <span className="hc-typing-dot" style={{ animationDelay: '300ms' }} />
+              <span className="mono" style={{ fontSize: 12, color: 'var(--text-muted)', marginLeft: 4 }}>
+                Thinking...
+              </span>
+            </div>
           </div>
         )}
       </div>
 
       {/* Attachment Chip */}
       {file && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div className="hc-enter" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <span
             className="mono"
             style={{

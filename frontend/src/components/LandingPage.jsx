@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { motion } from 'framer-motion';
+import { motion, AnimatePresence } from 'framer-motion';
 import {
   Sun, Moon, Menu, X, Mail, Lock, User, Calendar, Phone,
   KeyRound, LogOut, RefreshCw, CheckCircle, ArrowRight,
@@ -1017,8 +1017,7 @@ export default function LandingPage({
           zIndex: 40,
           height: 64,
           borderBottom: '1px solid var(--border-hairline)',
-          background: isDarkMode ? 'rgba(21, 24, 23, 0.9)' : 'rgba(240, 241, 235, 0.9)',
-          backdropFilter: 'blur(12px)',
+          background: isDarkMode ? 'rgba(21, 24, 23, 0.97)' : 'rgba(240, 241, 235, 0.97)',
         }}
       >
         <div
@@ -1150,8 +1149,13 @@ export default function LandingPage({
           }
         `}</style>
 
+        <AnimatePresence>
         {mobileMenuOpen && (
-          <div
+          <motion.div
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
             style={{
               background: 'var(--bg-card)',
               borderBottom: '1px solid var(--border-hairline)',
@@ -1189,8 +1193,9 @@ export default function LandingPage({
                 Open demo
               </button>
             </div>
-          </div>
+          </motion.div>
         )}
+        </AnimatePresence>
       </header>
 
       {(pendingVerification || emailLinkNeedsEmail) && (
@@ -1421,7 +1426,7 @@ export default function LandingPage({
                 HealthCatch Workspace · Overview
               </span>
               <span className="mono" style={{ fontSize: 11, color: 'var(--positive)', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--positive)' }} />
+                <span className="hc-pulse-dot" style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--positive)' }} />
                 Triage active
               </span>
             </div>
@@ -1533,12 +1538,14 @@ export default function LandingPage({
                       {[68, 82, 74, 92, 60, 96, 74].map((h, idx) => (
                         <div key={idx} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
                           <div
+                            className="hc-chart-bar"
                             style={{
                               width: '100%',
                               height: `${Math.round((h / 100) * 56)}px`,
                               borderRadius: 4,
                               background: idx === 6 ? 'var(--accent)' : 'var(--bg-raised)',
                               border: idx === 6 ? 'none' : '1px solid var(--border-hairline)',
+                              animationDelay: `${160 + idx * 45}ms`,
                             }}
                           />
                           <span className="mono" style={{ fontSize: 10, color: 'var(--text-muted)' }}>
@@ -1607,7 +1614,13 @@ export default function LandingPage({
           subtitle="Track habits, carry a readable emergency health passport, and check symptoms or prescriptions without switching tools"
         />
 
-        <div className="hc-two-col-asymmetric">
+        <motion.div
+          className="hc-two-col-asymmetric"
+          initial={{ opacity: 0, y: 12 }}
+          whileInView={{ opacity: 1, y: 0 }}
+          viewport={{ once: true, amount: 0.12 }}
+          transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
+        >
           <Card style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 24 }}>
             <div>
               <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, color: 'var(--text-secondary)', marginBottom: 12 }}>
@@ -1669,7 +1682,7 @@ export default function LandingPage({
               </p>
             </Card>
           </div>
-        </div>
+        </motion.div>
       </section>
 
       {/* ── SECTION 3: CLINICAL TRIAGE & PRINCIPLES ── */}
@@ -1688,7 +1701,13 @@ export default function LandingPage({
             subtitle="Emergency keywords are screened locally before any model request, with immediate crisis numbers when needed"
           />
 
-          <div className="hc-two-col-equal">
+          <motion.div
+            className="hc-two-col-equal"
+            initial={{ opacity: 0, y: 12 }}
+            whileInView={{ opacity: 1, y: 0 }}
+            viewport={{ once: true, amount: 0.12 }}
+            transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
+          >
             {[
               {
                 icon: <MessageSquare size={18} strokeWidth={1.5} />,
@@ -1719,13 +1738,17 @@ export default function LandingPage({
                 <p style={{ fontSize: 13, color: 'var(--text-secondary)', margin: 0, lineHeight: 1.55 }}>{item.desc}</p>
               </Card>
             ))}
-          </div>
+          </motion.div>
         </div>
       </section>
 
       {/* ── SECTION 4: AUTHENTICATION & DEMO ENTRY ── */}
       <section id="auth-section" style={{ padding: '80px 24px 96px', display: 'flex', justifyContent: 'center' }}>
-        <div
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          whileInView={{ opacity: 1, y: 0 }}
+          viewport={{ once: true, amount: 0.12 }}
+          transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
           style={{
             width: '100%',
             maxWidth: 440,
@@ -1778,6 +1801,7 @@ export default function LandingPage({
 
           {visibleAuthError && (
             <div
+              className="hc-enter"
               style={{
                 background: 'var(--negative-soft)',
                 border: '1px solid var(--negative)',
@@ -1817,6 +1841,7 @@ export default function LandingPage({
 
           {successMsg && (
             <div
+              className="hc-enter"
               style={{
                 background: 'var(--positive-soft)',
                 border: '1px solid var(--positive)',
@@ -1835,6 +1860,14 @@ export default function LandingPage({
             </div>
           )}
 
+          <AnimatePresence mode="wait">
+          <motion.div
+            key={activeAuthView}
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -4 }}
+            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+          >
           {activeAuthView === 'verify-otp' ? (
             <form onSubmit={handleVerifyOtpSubmit}>
               <InputField
@@ -2405,7 +2438,9 @@ export default function LandingPage({
           </p>
             </>
           )}
-        </div>
+          </motion.div>
+          </AnimatePresence>
+        </motion.div>
       </section>
 
       {/* ── FOOTER ── */}

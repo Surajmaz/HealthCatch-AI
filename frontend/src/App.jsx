@@ -1,5 +1,5 @@
 import { useState, useEffect, lazy, Suspense, useCallback } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, AnimatePresence, MotionConfig } from 'framer-motion';
 import {
   onAuthStateChanged,
   isSignInWithEmailLink,
@@ -490,6 +490,7 @@ function App() {
     }
   };
 
+  const renderActiveShell = () => {
   if (sharedPassport) {
     const telDigits = (sharedPassport.emergencyContact || '').replace(/[^\d+]/g, '');
     return (
@@ -541,7 +542,10 @@ function App() {
               </button>
             </div>
 
-            <div
+            <motion.div
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
               style={{
                 background: 'var(--bg-card)',
                 border: '1px solid var(--border-strong)',
@@ -743,7 +747,7 @@ function App() {
                   <span>Open HealthCatch AI</span>
                 </button>
               </div>
-            </div>
+            </motion.div>
           </div>
         </div>
       </>
@@ -1110,6 +1114,13 @@ function App() {
         )}
       </AnimatePresence>
     </>
+  );
+  };
+
+  return (
+    <MotionConfig reducedMotion="user" transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}>
+      {renderActiveShell()}
+    </MotionConfig>
   );
 }
 

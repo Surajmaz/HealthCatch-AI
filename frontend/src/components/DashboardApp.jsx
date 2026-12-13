@@ -1074,6 +1074,7 @@ export default function DashboardApp({
         {/* Backdrop on mobile/tablet drawer */}
         {(isMobile || isTablet) && sidebarOpen && (
           <div
+            className="hc-fade"
             onClick={() => setSidebarOpen(false)}
             style={{
               position: 'fixed',
@@ -1643,8 +1644,15 @@ export default function DashboardApp({
                         </div>
                       </div>
 
+                      <AnimatePresence mode="wait">
                       {!cardFlipped ? (
-                        <>
+                        <motion.div
+                          key="front"
+                          initial={{ opacity: 0, y: 4 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, y: -4 }}
+                          transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                        >
                           <div style={{ display: 'flex', gap: 16, alignItems: 'center', marginBottom: 24 }}>
                             <UserAvatar src={userPhoto} name={userName} size={56} />
                             <div>
@@ -1680,9 +1688,16 @@ export default function DashboardApp({
                               <p style={{ fontSize: 13, fontWeight: 500, margin: '2px 0 0' }}>Level {currentLevel}</p>
                             </div>
                           </div>
-                        </>
+                        </motion.div>
                       ) : (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 13, color: '#a0a8a4' }}>
+                        <motion.div
+                          key="back"
+                          initial={{ opacity: 0, y: 4 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, y: -4 }}
+                          transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                          style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 13, color: '#a0a8a4' }}
+                        >
                           <p style={{ margin: 0, color: '#eef1ef', fontWeight: 500 }}>Clinical & insurer notes</p>
                           <p style={{ margin: 0 }}>Primary clinic: Metro Care Network (#AP-849)</p>
                           <p style={{ margin: 0 }}>Policy reference: SH-48201-WB</p>
@@ -1690,8 +1705,9 @@ export default function DashboardApp({
                           <p className="mono" style={{ fontSize: 11, color: '#76807c', marginTop: 8, marginBottom: 0 }}>
                             Summary generated for emergency first-responder review
                           </p>
-                        </div>
+                        </motion.div>
                       )}
+                      </AnimatePresence>
                     </div>
 
                     {/* Scannable Emergency QR Passport & Export */}
