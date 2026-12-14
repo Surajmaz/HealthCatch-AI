@@ -1419,7 +1419,7 @@ def _supabase_request(
         if "PGRST205" in err_text or "Could not find the table" in err_text:
             raise HTTPException(
                 status_code=503,
-                detail="Supabase table hc_accounts not found. Run supabase/schema.sql in the Supabase SQL Editor.",
+                detail="Required Supabase table not found. Run supabase/schema.sql in the Supabase SQL Editor.",
             )
         raise HTTPException(status_code=502, detail=f"Supabase request error ({resp.status_code}): {err_text}")
 
@@ -1714,10 +1714,69 @@ def _record_admin_failure(client_ip: str):
     admin_failed_unlocks[client_ip] = recent
 
 
+def _is_authorized_admin_email_sync(email_norm: str) -> bool:
+    if not email_norm:
+        return False
+    if email_norm in ADMIN_EMAILS:
+        return True
+    if not _supabase_configured():
+        return False
+    try:
+        rows = _supabase_request("GET", f"hc_admins?email=eq.{quote(email_norm)}&limit=1")
+        return bool(isinstance(rows, list) and rows)
+    except HTTPException as exc:
+        if exc.status_code == 503:
+            return False
+        raise
+
+
+def _fetch_admin_roster_sync() -> tuple[list[dict], bool]:
+    """Returns merged (bootstrap env + panel-managed) admin emails and whether hc_admins exists."""
+    roster_map: dict[str, dict] = {}
+    for env_email in sorted(ADMIN_EMAILS):
+        roster_map[env_email] = {
+            "email": env_email,
+            "source": "env",
+            "protected": True,
+            "added_by": "Server environment",
+            "note": "Primary bootstrap admin",
+            "created_at": None,
+        }
+
+    schema_ready = True
+    if _supabase_configured():
+        try:
+            rows = _supabase_request("GET", "hc_admins?order=created_at.asc&limit=200") or []
+            for row in rows:
+                em = (row.get("email") or "").strip().lower()
+                if not em:
+                    continue
+                if em in roster_map:
+                    continue
+                roster_map[em] = {
+                    "email": em,
+                    "source": "panel",
+                    "protected": False,
+                    "added_by": row.get("added_by", ""),
+                    "note": row.get("note", ""),
+                    "created_at": row.get("created_at"),
+                }
+        except HTTPException as exc:
+            if exc.status_code == 503 and "hc_admins" not in exc.detail and "not found" in exc.detail.lower():
+                schema_ready = False
+            elif exc.status_code == 503 and "schema.sql" in exc.detail:
+                schema_ready = False
+            else:
+                raise
+
+    return list(roster_map.values()), schema_ready
+
+
 async def _require_admin_session(request: Request) -> dict:
     _require_admin_config()
     caller = await _require_firebase_user(request)
-    if not caller["email"] or caller["email"] not in ADMIN_EMAILS:
+    is_admin = await asyncio.to_thread(_is_authorized_admin_email_sync, caller["email"])
+    if not is_admin:
         raise HTTPException(status_code=403, detail="Access denied.")
 
     admin_token = request.headers.get("x-admin-session", "").strip()
@@ -1751,7 +1810,8 @@ async def unlock_admin_console(
         raise HTTPException(status_code=429, detail="Too many failed unlock attempts. Try again in 15 minutes.")
 
     caller = await _require_firebase_user(request)
-    if not caller["email"] or caller["email"] not in ADMIN_EMAILS:
+    is_admin = await asyncio.to_thread(_is_authorized_admin_email_sync, caller["email"])
+    if not is_admin:
         _record_admin_failure(ip)
         raise HTTPException(status_code=403, detail="Access denied.")
 
@@ -1855,6 +1915,106 @@ async def admin_account_action(
         return {"updated": True, "account": _compute_cooldown_fields(rows[0])}
 
     return await asyncio.to_thread(_apply)
+
+
+@app.get("/api/admin/admins")
+@app.get("/admin/admins")
+async def admin_list_admins(request: Request):
+    """Lists all authorized admin emails (protected env bootstrap + panel-managed)."""
+    await _require_admin_session(request)
+    admins, schema_ready = await asyncio.to_thread(_fetch_admin_roster_sync)
+    return {"admins": admins, "schema_ready": schema_ready}
+
+
+@app.post("/api/admin/admins")
+@app.post("/admin/admins")
+async def admin_add_admins(
+    request: Request,
+    emails: str = Form(...),
+    note: str = Form(""),
+):
+    """Adds one or more (comma/whitespace separated) admin emails into Supabase hc_admins."""
+    admin = await _require_admin_session(request)
+    raw_tokens = [tok.strip().lower() for tok in re.split(r"[\s,;]+", emails or "") if tok.strip()]
+    unique_emails = list(dict.fromkeys(raw_tokens))
+    if not unique_emails:
+        raise HTTPException(status_code=400, detail="Enter at least one valid email address.")
+    if len(unique_emails) > 25:
+        raise HTTPException(status_code=400, detail="Add up to 25 admin emails per request.")
+
+    for em in unique_emails:
+        blocked, _, _, _ = _fast_email_screen(em)
+        if blocked:
+            raise HTTPException(status_code=400, detail=f"Rejected '{em}': {blocked['reason']}")
+
+    def _save():
+        existing_rows, schema_ready = _fetch_admin_roster_sync()
+        if not schema_ready:
+            raise HTTPException(
+                status_code=503,
+                detail="Supabase table hc_admins is missing. Run the latest supabase/schema.sql in your Supabase SQL Editor first.",
+            )
+        existing_set = {item["email"] for item in existing_rows}
+        now_iso = _now_utc().isoformat()
+        clean_note = (note or "").strip()[:160]
+
+        to_insert = []
+        already_present = []
+        for em in unique_emails:
+            if em in existing_set:
+                already_present.append(em)
+            else:
+                to_insert.append({
+                    "email": em,
+                    "added_by": admin["email"],
+                    "note": clean_note,
+                    "updated_at": now_iso,
+                })
+
+        if to_insert:
+            _supabase_request(
+                "POST",
+                "hc_admins?on_conflict=email",
+                json_body=to_insert,
+                prefer="resolution=merge-duplicates,return=representation",
+            )
+
+        updated_roster, ready_after = _fetch_admin_roster_sync()
+        return {
+            "added": [row["email"] for row in to_insert],
+            "already_present": already_present,
+            "admins": updated_roster,
+            "schema_ready": ready_after,
+        }
+
+    return await asyncio.to_thread(_save)
+
+
+@app.post("/api/admin/admins/remove")
+@app.post("/admin/admins/remove")
+async def admin_remove_admin(
+    request: Request,
+    email: str = Form(...),
+):
+    """Removes a panel-added admin email while protecting primary .env ADMIN_EMAILS."""
+    admin = await _require_admin_session(request)
+    clean_email = (email or "").strip().lower()
+    if not clean_email or "@" not in clean_email:
+        raise HTTPException(status_code=400, detail="Valid admin email is required.")
+    if clean_email in ADMIN_EMAILS:
+        raise HTTPException(
+            status_code=400,
+            detail="Primary .env ADMIN_EMAILS are protected and must be changed in server environment variables.",
+        )
+    if clean_email == admin["email"]:
+        raise HTTPException(status_code=400, detail="Cannot remove the currently active admin account.")
+
+    def _remove():
+        _supabase_request("DELETE", f"hc_admins?email=eq.{quote(clean_email)}")
+        updated_roster, ready_after = _fetch_admin_roster_sync()
+        return {"removed": clean_email, "admins": updated_roster, "schema_ready": ready_after}
+
+    return await asyncio.to_thread(_remove)
 
 
 @app.post("/api/admin/purge-expired")

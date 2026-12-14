@@ -299,3 +299,56 @@ export async function purgeExpiredAdminAccounts(idToken, adminToken) {
   }
   return data;
 }
+
+export async function fetchAdminRoster(idToken, adminToken) {
+  const res = await fetch(apiUrl('/api/admin/admins'), {
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+      'X-Admin-Session': adminToken,
+    },
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok) {
+    const err = new Error(data.detail || 'Could not load authorized admins.');
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+export async function addAdminEmails(idToken, adminToken, emails, note = '') {
+  const form = new FormData();
+  form.append('emails', emails);
+  form.append('note', note);
+  const res = await fetch(apiUrl('/api/admin/admins'), {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+      'X-Admin-Session': adminToken,
+    },
+    body: form,
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok) {
+    throw new Error(data.detail || 'Could not add admin email(s).');
+  }
+  return data;
+}
+
+export async function removeAdminEmail(idToken, adminToken, email) {
+  const form = new FormData();
+  form.append('email', email);
+  const res = await fetch(apiUrl('/api/admin/admins/remove'), {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+      'X-Admin-Session': adminToken,
+    },
+    body: form,
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok) {
+    throw new Error(data.detail || 'Could not remove admin email.');
+  }
+  return data;
+}
