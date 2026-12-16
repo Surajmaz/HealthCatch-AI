@@ -161,7 +161,7 @@ export function UserAvatar({ src, name = 'User', size = 36, style = {} }) {
 }
 
 // ── Quiet Surface Card ───────────────────────────────────────────────────
-export function Card({ children, style = {}, className = '', onClick }) {
+export function Card({ children, style = {}, className = '', onClick, ...props }) {
   return (
     <div
       onClick={onClick}
@@ -174,6 +174,7 @@ export function Card({ children, style = {}, className = '', onClick }) {
         boxShadow: 'var(--shadow-sm)',
         ...style,
       }}
+      {...props}
     >
       {children}
     </div>

@@ -134,6 +134,7 @@ function App() {
   const [pendingVerification, setPendingVerification] = useState(null);
   const [accountLock, setAccountLock] = useState(null);
   const [isRecoveringAccount, setIsRecoveringAccount] = useState(false);
+  const [landingAuthFocus, setLandingAuthFocus] = useState(null);
   const [isAdminView, setIsAdminView] = useState(() => isCurrentRouteAdmin());
   const [sharedPassport, setSharedPassport] = useState(() =>
     typeof window !== 'undefined' ? parsePassportShareToken(window.location.search) : null
@@ -951,6 +952,7 @@ function App() {
           >
             <LandingPage
               pendingVerification={pendingVerification}
+              initialAuthFocus={landingAuthFocus}
               emailLinkNeedsEmail={emailLinkNeedsEmail}
               emailLinkError={emailLinkError}
               onConfirmEmailLinkEmail={completeGoogleEmailLink}
@@ -1042,6 +1044,7 @@ function App() {
               }}
               onGuestLogin={() => {
                 setPendingVerification(null);
+                setLandingAuthFocus(null);
                 setUserSession({
                   uid: null,
                   displayName: 'Alex Morgan',
@@ -1102,7 +1105,12 @@ function App() {
                     account: accountData,
                   });
                 }}
-                onLogout={() => {
+                onLogout={(opts) => {
+                  setLandingAuthFocus(
+                    opts?.openAuth
+                      ? { view: opts.view || 'login', ts: Date.now() }
+                      : null
+                  );
                   setIsLoggedIn(false);
                   setUserSession(null);
                 }}

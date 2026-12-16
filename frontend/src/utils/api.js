@@ -1,6 +1,18 @@
+import { auth } from '../firebase';
+
 // Same-origin /api routing works on Vercel serverless and Vite local dev proxy.
 // Only set VITE_API_URL when hosting the FastAPI backend on a separate external origin.
 export const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
+
+async function getOptionalAuthHeaders() {
+  if (!auth?.currentUser) return {};
+  try {
+    const idToken = await auth.currentUser.getIdToken();
+    return idToken ? { Authorization: `Bearer ${idToken}` } : {};
+  } catch {
+    return {};
+  }
+}
 
 export function apiUrl(path) {
   const normalized = path.startsWith('/') ? path : `/${path}`;
@@ -98,23 +110,28 @@ export function computeTriageFallback({ description, days, severity, hasFever, h
   };
 }
 
-export async function sendAiChatMessage({ message = '', mode = 'general', file = null }) {
+export async function sendAiChatMessage({ message = '', mode = 'general', file = null, isDemo = false }) {
   const formData = new FormData();
   formData.append('message', message);
   formData.append('mode', mode);
   if (file) formData.append('file', file);
 
   try {
+    const headers = isDemo ? {} : await getOptionalAuthHeaders();
     const response = await fetch(apiUrl('/api/chat'), {
       method: 'POST',
+      headers,
       body: formData,
     });
 
-    if (response.status === 429) {
+    if (response.status === 429 || response.status === 403) {
       const errData = await parseJsonSafe(response);
+      const detail = errData.detail || errData.error || 'Demo AI limit reached. Sign in or create a free account to continue.';
       return {
-        reply: errData.error || 'Rate limit reached. Wait a few seconds before sending another message.',
-        meta: 'Rate limiter',
+        reply: detail,
+        meta: response.status === 403 ? 'Sign in required' : 'Demo quota reached',
+        blocked: true,
+        status: response.status,
       };
     }
 
@@ -123,13 +140,54 @@ export async function sendAiChatMessage({ message = '', mode = 'general', file =
     return {
       reply: data.reply || 'Share a few more details so I can help.',
       meta: data.notice || (data.model ? `Model: ${data.model}` : 'Clinical assistant'),
+      demoMode: Boolean(data.demo_mode),
+      demoRemaining: typeof data.demo_remaining === 'number' ? data.demo_remaining : null,
+      blocked: false,
     };
   } catch {
     return {
       reply: `Unable to reach the API server right now. General note for "${message.slice(0, 60)}": maintain steady hydration, monitor symptom duration, and contact a clinician or emergency services if severe warning signs appear.`,
       meta: 'Offline fallback',
+      blocked: false,
     };
   }
+}
+
+export async function submitSymptomTriage({
+  description,
+  days,
+  severity,
+  hasFever,
+  hasChestPain,
+  hasShortnessOfBreath,
+  isDemo = false,
+}) {
+  const formData = new FormData();
+  formData.append('symptom_description', description.trim());
+  formData.append('duration_days', String(days));
+  formData.append('severity_1_to_10', String(severity));
+  formData.append('has_fever', hasFever ? 'true' : 'false');
+  formData.append('has_chest_pain', hasChestPain ? 'true' : 'false');
+  formData.append('has_shortness_of_breath', hasShortnessOfBreath ? 'true' : 'false');
+
+  const headers = isDemo ? {} : await getOptionalAuthHeaders();
+  const res = await fetch(apiUrl('/api/symptom-triage'), {
+    method: 'POST',
+    headers,
+    body: formData,
+  });
+
+  if (res.status === 429) {
+    const errData = await parseJsonSafe(res);
+    const err = new Error(
+      errData.detail || errData.error || 'Demo symptom triage limit reached. Sign in to continue.'
+    );
+    err.status = 429;
+    throw err;
+  }
+
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return await res.json();
 }
 
 // ── Account Governance & Stealth Admin APIs (Supabase-backed) ───────────

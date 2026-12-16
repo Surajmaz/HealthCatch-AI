@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef } from 'react';
-import { Bot, Send, Paperclip, RotateCcw, X, ArrowUpRight } from 'lucide-react';
+import { Bot, Send, Paperclip, RotateCcw, X, ArrowUpRight, Lock } from 'lucide-react';
 import { sendAiChatMessage } from '../utils/api';
 import { toast } from '../utils/toast';
+import { DEMO_AI_LIMIT, incrementDemoUsage, readDemoUsage } from '../utils/storage';
 import { INITIAL_AI_MESSAGE } from '../data/mockData';
 import { Card, FormattedText } from './ui';
 
@@ -30,10 +31,13 @@ export default function AiAssistantPanel({
   variant = 'compact', // 'hero' | 'compact' | 'full'
   onOpenFullChat,
   isMobile = false,
+  isDemo = false,
+  onRequireAuth,
 }) {
   const [input, setInput] = useState('');
   const [file, setFile] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [demoAiUsed, setDemoAiUsed] = useState(() => readDemoUsage().aiMessages);
   const [isNarrow, setIsNarrow] = useState(() =>
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
       ? window.matchMedia('(max-width: 640px)').matches
@@ -42,6 +46,15 @@ export default function AiAssistantPanel({
   const threadRef = useRef(null);
   const inputRef = useRef(null);
   const prevMsgCountRef = useRef(messages.length);
+
+  useEffect(() => {
+    const syncDemo = (e) => {
+      const next = e?.detail?.aiMessages ?? readDemoUsage().aiMessages;
+      setDemoAiUsed(next);
+    };
+    window.addEventListener('hc-demo-usage', syncDemo);
+    return () => window.removeEventListener('hc-demo-usage', syncDemo);
+  }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined;
@@ -66,11 +79,20 @@ export default function AiAssistantPanel({
     prevMsgCountRef.current = messages.length;
   }, [messages.length, isLoading]);
 
+  const demoRemaining = Math.max(0, DEMO_AI_LIMIT - demoAiUsed);
+  const demoLimitReached = isDemo && demoRemaining <= 0;
+
   const handleSend = async (overrideText) => {
     const text = (overrideText ?? input).trim();
-    if (!text && !file) return;
+    const attached = isDemo ? null : file;
+    if (!text && !attached) return;
 
-    const attached = file;
+    if (demoLimitReached) {
+      toast('Demo AI limit reached (3/3). Sign in to continue chatting.', 'error');
+      onRequireAuth?.();
+      return;
+    }
+
     const userMsg = {
       sender: 'user',
       text: text || `Attached file: ${attached?.name}`,
@@ -87,6 +109,7 @@ export default function AiAssistantPanel({
         message: text,
         mode,
         file: attached,
+        isDemo,
       });
       setMessages((prev) => [
         ...prev,
@@ -96,6 +119,19 @@ export default function AiAssistantPanel({
           meta: result.meta,
         },
       ]);
+      if (isDemo) {
+        if (result.blocked && result.status === 429) {
+          const nextUsage = incrementDemoUsage('aiMessages', DEMO_AI_LIMIT);
+          setDemoAiUsed(nextUsage.aiMessages);
+        } else if (!result.blocked) {
+          const nextVal =
+            typeof result.demoRemaining === 'number'
+              ? Math.max(demoAiUsed + 1, DEMO_AI_LIMIT - result.demoRemaining)
+              : undefined;
+          const nextUsage = incrementDemoUsage('aiMessages', nextVal);
+          setDemoAiUsed(nextUsage.aiMessages);
+        }
+      }
     } finally {
       setIsLoading(false);
     }
@@ -165,10 +201,27 @@ export default function AiAssistantPanel({
                 />
                 {statusLabel}
               </span>
+              {isDemo && (
+                <span
+                  className="mono"
+                  style={{
+                    fontSize: 11,
+                    padding: '2px 8px',
+                    borderRadius: 6,
+                    background: demoLimitReached ? 'var(--negative-soft)' : 'var(--bg-raised)',
+                    border: `1px solid ${demoLimitReached ? 'var(--negative)' : 'var(--border-hairline)'}`,
+                    color: demoLimitReached ? 'var(--negative)' : 'var(--text-secondary)',
+                  }}
+                >
+                  Demo · {demoRemaining}/{DEMO_AI_LIMIT} left
+                </span>
+              )}
             </div>
             {!isFull && (
               <p style={{ fontSize: 12, color: 'var(--text-secondary)', margin: '2px 0 0' }}>
-                Ask health questions, screen symptoms, or attach a lab PDF or image
+                {isDemo
+                  ? 'Limited demo preview (3 prompts · sign in for lab PDF uploads & unlimited chat)'
+                  : 'Ask health questions, screen symptoms, or attach a lab PDF or image'}
               </p>
             )}
           </div>
@@ -423,105 +476,182 @@ export default function AiAssistantPanel({
       )}
 
       {/* Input Row */}
-      <div style={{ display: 'flex', gap: 8, alignItems: 'center', minWidth: 0, width: '100%' }}>
-        <label
+      {demoLimitReached ? (
+        <div
+          className="hc-enter"
           style={{
-            width: 40,
-            height: 40,
-            borderRadius: 8,
-            border: '1px solid var(--border-strong)',
-            background: 'var(--bg-page)',
-            color: file ? 'var(--accent)' : 'var(--text-secondary)',
-            display: 'grid',
-            placeItems: 'center',
-            cursor: 'pointer',
-            flexShrink: 0,
-          }}
-          title="Attach image or PDF (max 4 MB)"
-        >
-          <Paperclip size={16} strokeWidth={1.5} />
-          <input
-            type="file"
-            accept="image/*,application/pdf"
-            onChange={(e) => {
-              const picked = e.target.files?.[0];
-              if (!picked) return;
-              if (picked.size > 4 * 1024 * 1024) {
-                toast('File must be 4 MB or smaller for serverless upload', 'error');
-                return;
-              }
-              setFile(picked);
-              toast(`Attached ${picked.name}`);
-            }}
-            style={{ display: 'none' }}
-          />
-        </label>
-
-        <input
-          ref={inputRef}
-          type="text"
-          placeholder={compactMobile ? 'Ask about symptoms or labs' : 'Ask about symptoms, labs, or nutrition'}
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
-              e.preventDefault();
-              handleSend();
-            }
-          }}
-          style={{
-            flex: 1,
-            minWidth: 0,
-            width: '100%',
-            height: 40,
-            borderRadius: 8,
-            border: '1px solid var(--border-strong)',
-            background: 'var(--input-bg)',
-            color: 'var(--text-primary)',
-            padding: '0 12px',
-            fontSize: 13,
-          }}
-        />
-
-        <button
-          type="button"
-          onClick={() => handleSend()}
-          disabled={isLoading || (!input.trim() && !file)}
-          style={{
-            height: 40,
-            padding: compactMobile ? '0 12px' : '0 16px',
-            borderRadius: 8,
-            border: 'none',
-            background: 'var(--accent)',
-            color: 'var(--accent-fg)',
-            fontSize: 13,
-            fontWeight: 500,
-            cursor: isLoading || (!input.trim() && !file) ? 'not-allowed' : 'pointer',
-            opacity: input.trim() || file ? 1 : 0.45,
-            display: 'inline-flex',
+            display: 'flex',
             alignItems: 'center',
-            justifyContent: 'center',
-            gap: 8,
-            flexShrink: 0,
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 12,
+            padding: '10px 14px',
+            borderRadius: 10,
+            background: 'var(--bg-raised)',
+            border: '1px solid var(--border-strong)',
           }}
         >
-          <Send size={15} strokeWidth={1.5} />
-          <span>Send</span>
-          {!compactMobile && (
-            <kbd
-              className="mono"
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+            <Lock size={15} strokeWidth={1.6} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+            <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+              Demo AI limit reached ({DEMO_AI_LIMIT}/{DEMO_AI_LIMIT}). Sign in to unlock unlimited AI chat and lab uploads.
+            </span>
+          </div>
+          {onRequireAuth && (
+            <button
+              type="button"
+              onClick={onRequireAuth}
               style={{
-                fontSize: 10,
-                padding: '1px 5px',
-                borderRadius: 4,
-                background: 'rgba(255,255,255,0.16)',
+                height: 34,
+                padding: '0 14px',
+                borderRadius: 8,
+                border: 'none',
+                background: 'var(--accent)',
+                color: 'var(--accent-fg)',
+                fontSize: 12.5,
+                fontWeight: 500,
+                cursor: 'pointer',
+                flexShrink: 0,
               }}
             >
-              ↵
-            </kbd>
+              Sign in to unlock
+            </button>
           )}
-        </button>
-      </div>
+        </div>
+      ) : (
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', minWidth: 0, width: '100%' }}>
+          {isDemo ? (
+            <button
+              type="button"
+              onClick={() => {
+                toast('Sign in or create a free account to analyze lab PDFs and images');
+                onRequireAuth?.();
+              }}
+              aria-label="Sign in to attach medical files"
+              title="Sign in to upload lab PDFs or images"
+              style={{
+                width: 40,
+                height: 40,
+                borderRadius: 8,
+                border: '1px solid var(--border-hairline)',
+                background: 'var(--bg-raised)',
+                color: 'var(--text-muted)',
+                display: 'grid',
+                placeItems: 'center',
+                cursor: 'pointer',
+                flexShrink: 0,
+                opacity: 0.75,
+              }}
+            >
+              <Lock size={15} strokeWidth={1.5} />
+            </button>
+          ) : (
+            <label
+              style={{
+                width: 40,
+                height: 40,
+                borderRadius: 8,
+                border: '1px solid var(--border-strong)',
+                background: 'var(--bg-page)',
+                color: file ? 'var(--accent)' : 'var(--text-secondary)',
+                display: 'grid',
+                placeItems: 'center',
+                cursor: 'pointer',
+                flexShrink: 0,
+              }}
+              title="Attach image or PDF (max 4 MB)"
+            >
+              <Paperclip size={16} strokeWidth={1.5} />
+              <input
+                type="file"
+                accept="image/*,application/pdf"
+                onChange={(e) => {
+                  const picked = e.target.files?.[0];
+                  if (!picked) return;
+                  if (picked.size > 4 * 1024 * 1024) {
+                    toast('File must be 4 MB or smaller for serverless upload', 'error');
+                    return;
+                  }
+                  setFile(picked);
+                  toast(`Attached ${picked.name}`);
+                }}
+                style={{ display: 'none' }}
+              />
+            </label>
+          )}
+
+          <input
+            ref={inputRef}
+            type="text"
+            placeholder={
+              isDemo
+                ? `Demo AI (${demoRemaining} of ${DEMO_AI_LIMIT} messages left)`
+                : compactMobile
+                ? 'Ask about symptoms or labs'
+                : 'Ask about symptoms, labs, or nutrition'
+            }
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                handleSend();
+              }
+            }}
+            style={{
+              flex: 1,
+              minWidth: 0,
+              width: '100%',
+              height: 40,
+              borderRadius: 8,
+              border: '1px solid var(--border-strong)',
+              background: 'var(--input-bg)',
+              color: 'var(--text-primary)',
+              padding: '0 12px',
+              fontSize: 13,
+            }}
+          />
+
+          <button
+            type="button"
+            onClick={() => handleSend()}
+            disabled={isLoading || (!input.trim() && (isDemo || !file))}
+            style={{
+              height: 40,
+              padding: compactMobile ? '0 12px' : '0 16px',
+              borderRadius: 8,
+              border: 'none',
+              background: 'var(--accent)',
+              color: 'var(--accent-fg)',
+              fontSize: 13,
+              fontWeight: 500,
+              cursor: isLoading || (!input.trim() && (isDemo || !file)) ? 'not-allowed' : 'pointer',
+              opacity: input.trim() || (!isDemo && file) ? 1 : 0.45,
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 8,
+              flexShrink: 0,
+            }}
+          >
+            <Send size={15} strokeWidth={1.5} />
+            <span>Send</span>
+            {!compactMobile && (
+              <kbd
+                className="mono"
+                style={{
+                  fontSize: 10,
+                  padding: '1px 5px',
+                  borderRadius: 4,
+                  background: 'rgba(255,255,255,0.16)',
+                }}
+              >
+                ↵
+              </kbd>
+            )}
+          </button>
+        </div>
+      )}
     </Card>
   );
 }

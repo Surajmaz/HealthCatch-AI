@@ -8,7 +8,7 @@ import {
   HeartHandshake, Calculator, Trophy, Footprints, Droplets, Heart,
   Check, Play, Pause, RotateCcw, Download, FileText, ShoppingCart,
   Plus, CircleGauge, MapPin, UsersRound, BriefcaseBusiness, Eye, Trash2,
-  MessageSquareText, BedDouble, Volume2, ShieldCheck, Printer, Clock, Activity, QrCode
+  MessageSquareText, BedDouble, Volume2, ShieldCheck, Printer, Clock, Activity, QrCode, Lock
 } from 'lucide-react';
 import { auth } from '../firebase';
 import AiAssistantPanel from './AiAssistantPanel';
@@ -17,6 +17,7 @@ import {
   fetchApiHealth,
   computeMetricsFallback,
   computeTriageFallback,
+  submitSymptomTriage,
   syncMemberAccount,
   requestMemberAccountDeletion,
 } from '../utils/api';
@@ -30,6 +31,9 @@ import {
   calculateAgeFromDob,
   downloadTextFile,
   downloadDataUrl,
+  DEMO_TRIAGE_LIMIT,
+  readDemoUsage,
+  incrementDemoUsage,
 } from '../utils/storage';
 import { soundEngine, generateQrPngDataUrl, buildPassportShareUrl } from '../utils/qr';
 import {
@@ -179,9 +183,28 @@ export default function DashboardApp({
   }, []);
 
   // Hydrate signup profile metadata cleanly per authenticated UID
+  const isGuest = Boolean(userSession?.isGuest);
   const activeUid = userSession?.uid || auth?.currentUser?.uid || null;
   const storagePrefix = getUserStoragePrefix(userSession || (activeUid ? { uid: activeUid } : null));
   const todayKey = useMemo(() => getLocalDateKey(), []);
+
+  const [demoTriageUsed, setDemoTriageUsed] = useState(() => readDemoUsage().triageChecks);
+
+  useEffect(() => {
+    const syncDemo = (e) => {
+      setDemoTriageUsed(e?.detail?.triageChecks ?? readDemoUsage().triageChecks);
+    };
+    window.addEventListener('hc-demo-usage', syncDemo);
+    return () => window.removeEventListener('hc-demo-usage', syncDemo);
+  }, []);
+
+  const demoTriageRemaining = Math.max(0, DEMO_TRIAGE_LIMIT - demoTriageUsed);
+  const demoTriageBlocked = isGuest && demoTriageRemaining <= 0;
+
+  const handleRequireSignIn = (featureLabel = 'full clinical access', view = 'signup') => {
+    toast(`Sign in or create a free account to unlock ${featureLabel}`);
+    onLogout?.({ openAuth: true, view });
+  };
 
   const storedSignup = useMemo(
     () => readStoredSignupProfile(activeUid),
@@ -470,6 +493,10 @@ export default function DashboardApp({
   }, []);
 
   const openChatWithSpecialist = (doctor) => {
+    if (isGuest) {
+      handleRequireSignIn('specialist messaging');
+      return;
+    }
     setDmContacts((prev) => {
       if (prev.some((c) => c.name === doctor.name)) return prev;
       return [...prev, { name: doctor.name, role: doctor.spec, online: true, unread: 0 }];
@@ -489,10 +516,17 @@ export default function DashboardApp({
     handleNav('messaging');
   };
 
+  const isPractitionerContact = (contactName = '') =>
+    contactName.startsWith('Dr.') || MOCK_DOCTORS_LIST.some((d) => d.name === contactName);
+
   const handleSendDm = (textOverride) => {
     const clean = (textOverride ?? dmInput).trim();
     if (!clean) return;
     const targetContact = activeChatContact;
+    if (isGuest && isPractitionerContact(targetContact)) {
+      handleRequireSignIn(`messaging ${targetContact}`);
+      return;
+    }
     const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     setConversations((prev) => ({
       ...prev,
@@ -518,6 +552,10 @@ export default function DashboardApp({
   };
 
   const handleDownloadDocument = (doc) => {
+    if (isGuest) {
+      handleRequireSignIn('downloading Medical Vault documents');
+      return;
+    }
     if (doc.fileDataUrl) {
       downloadDataUrl(doc.name, doc.fileDataUrl);
       toast(`Downloaded ${doc.name}`);
@@ -727,20 +765,37 @@ export default function DashboardApp({
       toast('Enter a symptom description first', 'error');
       return;
     }
+    if (demoTriageBlocked) {
+      handleRequireSignIn('unlimited clinical triage');
+      return;
+    }
     setIsTriaging(true);
     try {
-      const formData = new FormData();
-      formData.append('symptom_description', symptomInput.trim());
-      formData.append('duration_days', String(symptomDays));
-      formData.append('severity_1_to_10', String(symptomSeverity));
-      formData.append('has_fever', hasFever ? 'true' : 'false');
-      formData.append('has_chest_pain', hasChestPain ? 'true' : 'false');
-      formData.append('has_shortness_of_breath', hasShortnessOfBreath ? 'true' : 'false');
-
-      const res = await fetch(apiUrl('/api/symptom-triage'), { method: 'POST', body: formData });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      setTriageResult(await res.json());
-    } catch {
+      const result = await submitSymptomTriage({
+        description: symptomInput,
+        days: symptomDays,
+        severity: symptomSeverity,
+        hasFever,
+        hasChestPain,
+        hasShortnessOfBreath,
+        isDemo: isGuest,
+      });
+      setTriageResult(result);
+      if (isGuest) {
+        const nextVal =
+          typeof result?.demo_remaining === 'number'
+            ? Math.max(demoTriageUsed + 1, DEMO_TRIAGE_LIMIT - result.demo_remaining)
+            : undefined;
+        const next = incrementDemoUsage('triageChecks', nextVal);
+        setDemoTriageUsed(next.triageChecks);
+      }
+    } catch (err) {
+      if (err?.status === 429) {
+        const next = incrementDemoUsage('triageChecks', DEMO_TRIAGE_LIMIT);
+        setDemoTriageUsed(next.triageChecks);
+        toast(err.message || 'Demo symptom triage limit reached. Sign in to continue.', 'error');
+        return;
+      }
       setTriageResult(
         computeTriageFallback({
           description: symptomInput,
@@ -751,6 +806,10 @@ export default function DashboardApp({
           hasShortnessOfBreath,
         })
       );
+      if (isGuest) {
+        const next = incrementDemoUsage('triageChecks');
+        setDemoTriageUsed(next.triageChecks);
+      }
     } finally {
       setIsTriaging(false);
     }
@@ -936,6 +995,29 @@ export default function DashboardApp({
 
         {/* Right Controls */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {isGuest && (
+            <button
+              type="button"
+              onClick={() => onLogout?.({ openAuth: true, view: 'login' })}
+              style={{
+                height: 32,
+                padding: isMobile ? '0 10px' : '0 12px',
+                borderRadius: 8,
+                border: 'none',
+                background: 'var(--accent)',
+                color: 'var(--accent-fg)',
+                fontSize: 12,
+                fontWeight: 500,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+              }}
+            >
+              <Lock size={13} strokeWidth={1.6} />
+              <span>{isMobile ? 'Sign in' : 'Demo · Sign in'}</span>
+            </button>
+          )}
           <span
             className="hc-hide-mobile mono"
             style={{
@@ -1167,16 +1249,20 @@ export default function DashboardApp({
             <button
               type="button"
               onClick={() => {
+                if (isGuest) {
+                  onLogout?.({ openAuth: true, view: 'signup' });
+                  return;
+                }
                 if (auth) signOut(auth).catch(() => {});
-                onLogout();
+                onLogout?.();
               }}
               style={{
                 width: '100%',
                 height: 36,
                 borderRadius: 8,
-                border: '1px solid var(--border-hairline)',
-                background: 'transparent',
-                color: 'var(--text-secondary)',
+                border: `1px solid ${isGuest ? 'var(--accent)' : 'var(--border-hairline)'}`,
+                background: isGuest ? 'var(--accent-soft)' : 'transparent',
+                color: isGuest ? 'var(--accent)' : 'var(--text-secondary)',
                 fontSize: 13,
                 fontWeight: 500,
                 cursor: 'pointer',
@@ -1187,7 +1273,7 @@ export default function DashboardApp({
               }}
             >
               <LogOut size={15} strokeWidth={1.5} />
-              <span>Sign out</span>
+              <span>{isGuest ? 'Sign in / Register' : 'Sign out'}</span>
             </button>
           </div>
         </aside>
@@ -1248,6 +1334,8 @@ export default function DashboardApp({
                       variant="compact"
                       onOpenFullChat={() => handleNav('chat')}
                       isMobile={isMobile}
+                      isDemo={isGuest}
+                      onRequireAuth={() => handleRequireSignIn('unlimited AI chat & lab uploads', 'signup')}
                     />
                   </div>
 
@@ -1523,49 +1611,77 @@ export default function DashboardApp({
                       {/* Appointments & Quick Telehealth */}
                       <Card>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-                          <h3 style={{ fontSize: 15, fontWeight: 500, margin: 0 }}>Upcoming consults</h3>
+                          <h3 style={{ fontSize: 15, fontWeight: 500, margin: 0 }}>
+                            {isGuest ? 'Specialist consults' : 'Upcoming consults'}
+                          </h3>
                           <button
                             type="button"
                             onClick={() => handleNav('doctors')}
                             style={{ background: 'none', border: 'none', color: 'var(--accent)', fontSize: 12, fontWeight: 500, cursor: 'pointer', padding: 0 }}
                           >
-                            All specialists
+                            {isGuest ? 'Browse directory' : 'All specialists'}
                           </button>
                         </div>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                          {bookedAppointments.slice(0, 2).map((apt, idx) => (
-                            <div
-                              key={idx}
-                              style={{
-                                padding: 12,
-                                borderRadius: 12,
-                                background: 'var(--bg-page)',
-                                border: '1px solid var(--border-hairline)',
-                                display: 'flex',
-                                justifyContent: 'space-between',
-                                alignItems: 'center',
-                                gap: 12,
-                              }}
-                            >
-                              <div>
-                                <p style={{ fontSize: 13, fontWeight: 500, margin: 0 }}>{apt.doctorName}</p>
-                                <p className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', margin: '2px 0 0', display: 'flex', alignItems: 'center', gap: 4 }}>
-                                  <Clock size={12} strokeWidth={1.5} />
-                                  {apt.date} · {apt.slot}
-                                </p>
-                              </div>
-                              {apt.type === 'video' && (
-                                <button
-                                  type="button"
-                                  onClick={() => setActiveVideoCallDoctor({ name: apt.doctorName, spec: 'Specialist' })}
-                                  style={{ ...btnPrimary, height: 32, padding: '0 12px', fontSize: 12 }}
-                                >
-                                  Join room
-                                </button>
-                              )}
+                        {isGuest ? (
+                          <div
+                            style={{
+                              padding: 12,
+                              borderRadius: 12,
+                              background: 'var(--bg-page)',
+                              border: '1px solid var(--border-hairline)',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: 10,
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--text-secondary)', fontSize: 12.5 }}>
+                              <Lock size={14} strokeWidth={1.6} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+                              <span>Specialist booking & telehealth consults are view-only in demo mode.</span>
                             </div>
-                          ))}
-                        </div>
+                            <button
+                              type="button"
+                              onClick={() => handleRequireSignIn('consulting verified practitioners', 'signup')}
+                              style={{ ...btnPrimary, width: '100%', height: 34, fontSize: 12 }}
+                            >
+                              Sign in to book consults
+                            </button>
+                          </div>
+                        ) : (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                            {bookedAppointments.slice(0, 2).map((apt, idx) => (
+                              <div
+                                key={idx}
+                                style={{
+                                  padding: 12,
+                                  borderRadius: 12,
+                                  background: 'var(--bg-page)',
+                                  border: '1px solid var(--border-hairline)',
+                                  display: 'flex',
+                                  justifyContent: 'space-between',
+                                  alignItems: 'center',
+                                  gap: 12,
+                                }}
+                              >
+                                <div>
+                                  <p style={{ fontSize: 13, fontWeight: 500, margin: 0 }}>{apt.doctorName}</p>
+                                  <p className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', margin: '2px 0 0', display: 'flex', alignItems: 'center', gap: 4 }}>
+                                    <Clock size={12} strokeWidth={1.5} />
+                                    {apt.date} · {apt.slot}
+                                  </p>
+                                </div>
+                                {apt.type === 'video' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setActiveVideoCallDoctor({ name: apt.doctorName, spec: 'Specialist' })}
+                                    style={{ ...btnPrimary, height: 32, padding: '0 12px', fontSize: 12 }}
+                                  >
+                                    Join room
+                                  </button>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
                         <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
                           <button type="button" onClick={() => handleNav('chat')} style={{ ...btnSecondary, flex: 1, fontSize: 12 }}>
                             AI health chat
@@ -2195,10 +2311,44 @@ export default function DashboardApp({
                   <SectionHeader
                     label="Specialists"
                     title="Consult verified practitioners"
-                    subtitle="Manage booked appointments, message specialists, or join a live video room"
+                    subtitle={
+                      isGuest
+                        ? 'Preview verified practitioners — sign in to book consultations, send messages, or join video calls'
+                        : 'Manage booked appointments, message specialists, or join a live video room'
+                    }
                   />
 
-                  {bookedAppointments.length > 0 && (
+                  {isGuest && (
+                    <Card
+                      style={{
+                        marginBottom: 20,
+                        padding: '14px 16px',
+                        background: 'var(--accent-soft)',
+                        border: '1px solid var(--border-strong)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        flexWrap: 'wrap',
+                        gap: 12,
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                        <Lock size={16} strokeWidth={1.6} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+                        <span style={{ fontSize: 13, color: 'var(--text-primary)' }}>
+                          Demo view-only mode: you can browse and filter verified practitioners, but booking, messaging, and video consultations require a member account.
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRequireSignIn('specialist consultations & booking', 'signup')}
+                        style={{ ...btnPrimary, height: 34, fontSize: 12 }}
+                      >
+                        Sign in to book
+                      </button>
+                    </Card>
+                  )}
+
+                  {!isGuest && bookedAppointments.length > 0 && (
                     <Card style={{ marginBottom: 20 }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
                         <h3 style={{ fontSize: 15, fontWeight: 500, margin: 0 }}>Your booked appointments</h3>
@@ -2351,16 +2501,55 @@ export default function DashboardApp({
                         </div>
 
                         <div style={{ display: 'flex', gap: 8 }}>
-                          <button type="button" onClick={() => setSelectedDoctorForBooking(doc)} style={{ ...btnPrimary, flex: 1 }}>
-                            Book
-                          </button>
-                          <button type="button" onClick={() => openChatWithSpecialist(doc)} style={{ ...btnSecondary, padding: '0 12px' }} title={`Message ${doc.name}`}>
-                            <MessageSquareText size={15} strokeWidth={1.5} />
-                          </button>
-                          <button type="button" onClick={() => setActiveVideoCallDoctor(doc)} style={btnSecondary}>
-                            <Video size={15} strokeWidth={1.5} />
-                            <span>Video</span>
-                          </button>
+                          {isGuest ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleRequireSignIn(`booking with ${doc.name}`, 'signup')}
+                                style={{
+                                  ...btnSecondary,
+                                  flex: 1,
+                                  color: 'var(--text-secondary)',
+                                  borderStyle: 'dashed',
+                                }}
+                              >
+                                <Lock size={14} strokeWidth={1.6} />
+                                <span>Sign in to book</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleRequireSignIn(`messaging ${doc.name}`)}
+                                style={{ ...btnSecondary, padding: '0 12px', opacity: 0.55 }}
+                                title="Sign in to message specialist"
+                                aria-label={`Sign in to message ${doc.name}`}
+                              >
+                                <MessageSquareText size={15} strokeWidth={1.5} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleRequireSignIn(`video consults with ${doc.name}`)}
+                                style={{ ...btnSecondary, opacity: 0.55 }}
+                                title="Sign in for video consults"
+                                aria-label={`Sign in for video consult with ${doc.name}`}
+                              >
+                                <Video size={15} strokeWidth={1.5} />
+                                <span>Locked</span>
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <button type="button" onClick={() => setSelectedDoctorForBooking(doc)} style={{ ...btnPrimary, flex: 1 }}>
+                                Book
+                              </button>
+                              <button type="button" onClick={() => openChatWithSpecialist(doc)} style={{ ...btnSecondary, padding: '0 12px' }} title={`Message ${doc.name}`}>
+                                <MessageSquareText size={15} strokeWidth={1.5} />
+                              </button>
+                              <button type="button" onClick={() => setActiveVideoCallDoctor(doc)} style={btnSecondary}>
+                                <Video size={15} strokeWidth={1.5} />
+                                <span>Video</span>
+                              </button>
+                            </>
+                          )}
                         </div>
                       </Card>
                     ))}
@@ -2397,6 +2586,8 @@ export default function DashboardApp({
                   apiKeyConfigured={apiHealth.apiKeyConfigured}
                   variant="full"
                   isMobile={isMobile}
+                  isDemo={isGuest}
+                  onRequireAuth={() => handleRequireSignIn('unlimited AI chat & lab uploads', 'signup')}
                 />
               </motion.div>
             )}
@@ -2416,12 +2607,27 @@ export default function DashboardApp({
                   <SectionHeader
                     label="Document repository"
                     title="Medical Vault"
-                    subtitle="Organize blood panels, imaging summaries, prescriptions, and vaccine records in local session storage"
+                    subtitle={
+                      isGuest
+                        ? 'Preview sample medical records — sign in to upload, download, or manage personal documents'
+                        : 'Organize blood panels, imaging summaries, prescriptions, and vaccine records in local session storage'
+                    }
                     action={
-                      <button type="button" onClick={() => setIsAddDocOpen(true)} style={btnPrimary}>
-                        <Plus size={16} strokeWidth={1.5} />
-                        <span>Add record</span>
-                      </button>
+                      isGuest ? (
+                        <button
+                          type="button"
+                          onClick={() => handleRequireSignIn('adding Medical Vault records', 'signup')}
+                          style={{ ...btnSecondary, borderStyle: 'dashed' }}
+                        >
+                          <Lock size={15} strokeWidth={1.6} />
+                          <span>Sign in to add records</span>
+                        </button>
+                      ) : (
+                        <button type="button" onClick={() => setIsAddDocOpen(true)} style={btnPrimary}>
+                          <Plus size={16} strokeWidth={1.5} />
+                          <span>Add record</span>
+                        </button>
+                      )
                     }
                   />
 
@@ -2490,29 +2696,42 @@ export default function DashboardApp({
                             <button
                               type="button"
                               onClick={() => setPreviewDocument(doc)}
-                              style={{ ...btnSecondary, height: 32, padding: '0 10px', fontSize: 12 }}
+                              style={{ ...btnSecondary, flex: isGuest ? 1 : undefined, height: 32, padding: '0 10px', fontSize: 12 }}
                             >
                               <Eye size={14} strokeWidth={1.5} />
                               <span>Preview</span>
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDownloadDocument(doc)}
-                              style={{ ...btnSecondary, flex: 1, height: 32, fontSize: 12 }}
-                            >
-                              <Download size={14} strokeWidth={1.5} />
-                              <span>Download</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setVaultDocuments((prev) => prev.filter((d) => d.id !== doc.id));
-                                toast(`Removed ${doc.name}`);
-                              }}
-                              style={{ ...btnSecondary, height: 32, padding: '0 10px', color: 'var(--negative)', borderColor: 'var(--border-hairline)' }}
-                            >
-                              Remove
-                            </button>
+                            {isGuest ? (
+                              <button
+                                type="button"
+                                onClick={() => handleRequireSignIn('downloading or managing Medical Vault records')}
+                                style={{ ...btnSecondary, height: 32, padding: '0 10px', fontSize: 12, opacity: 0.65 }}
+                              >
+                                <Lock size={13} strokeWidth={1.6} />
+                                <span>View only</span>
+                              </button>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDownloadDocument(doc)}
+                                  style={{ ...btnSecondary, flex: 1, height: 32, fontSize: 12 }}
+                                >
+                                  <Download size={14} strokeWidth={1.5} />
+                                  <span>Download</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setVaultDocuments((prev) => prev.filter((d) => d.id !== doc.id));
+                                    toast(`Removed ${doc.name}`);
+                                  }}
+                                  style={{ ...btnSecondary, height: 32, padding: '0 10px', color: 'var(--negative)', borderColor: 'var(--border-hairline)' }}
+                                >
+                                  Remove
+                                </button>
+                              </>
+                            )}
                           </div>
                         </Card>
                       ))}
@@ -2542,7 +2761,24 @@ export default function DashboardApp({
                   <div className="hc-two-col-equal">
                     {/* Symptom Triage */}
                     <Card>
-                      <h3 style={{ fontSize: 16, fontWeight: 500, margin: '0 0 4px' }}>Symptom triage check</h3>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 4 }}>
+                        <h3 style={{ fontSize: 16, fontWeight: 500, margin: 0 }}>Symptom triage check</h3>
+                        {isGuest && (
+                          <span
+                            className="mono"
+                            style={{
+                              fontSize: 11,
+                              padding: '2px 8px',
+                              borderRadius: 6,
+                              background: demoTriageBlocked ? 'var(--negative-soft)' : 'var(--bg-raised)',
+                              border: `1px solid ${demoTriageBlocked ? 'var(--negative)' : 'var(--border-hairline)'}`,
+                              color: demoTriageBlocked ? 'var(--negative)' : 'var(--text-secondary)',
+                            }}
+                          >
+                            Demo · {demoTriageRemaining}/{DEMO_TRIAGE_LIMIT} checks left
+                          </span>
+                        )}
+                      </div>
                       <p style={{ fontSize: 12, color: 'var(--text-secondary)', margin: '0 0 16px' }}>
                         Screens duration, severity, and red-flag indicators
                       </p>
@@ -2605,9 +2841,20 @@ export default function DashboardApp({
                           </label>
                         </div>
 
-                        <button type="button" onClick={runSymptomTriage} disabled={isTriaging} style={{ ...btnPrimary, width: '100%', height: 40 }}>
-                          {isTriaging ? 'Evaluating...' : 'Evaluate urgency'}
-                        </button>
+                        {demoTriageBlocked ? (
+                          <button
+                            type="button"
+                            onClick={() => handleRequireSignIn('unlimited clinical symptom triage', 'signup')}
+                            style={{ ...btnSecondary, width: '100%', height: 40, borderColor: 'var(--accent)', color: 'var(--accent)' }}
+                          >
+                            <Lock size={14} strokeWidth={1.6} />
+                            <span>Demo limit reached · Sign in to continue</span>
+                          </button>
+                        ) : (
+                          <button type="button" onClick={runSymptomTriage} disabled={isTriaging} style={{ ...btnPrimary, width: '100%', height: 40 }}>
+                            {isTriaging ? 'Evaluating...' : 'Evaluate urgency'}
+                          </button>
+                        )}
                       </div>
 
                       {triageResult && (
@@ -3313,21 +3560,38 @@ export default function DashboardApp({
                           </span>
                           <button
                             type="button"
-                            disabled={!d.available}
+                            disabled={!d.available && !isGuest}
                             onClick={() => {
+                              if (isGuest) {
+                                handleRequireSignIn('requesting emergency donor contact', 'signup');
+                                return;
+                              }
                               const already = Boolean(requestedDonors[d.name]);
                               setRequestedDonors((prev) => ({ ...prev, [d.name]: !already }));
                               toast(already ? `Canceled contact request for ${d.name}` : `Contact request logged for ${d.name}`);
                             }}
                             style={
-                              !d.available
+                              isGuest
+                                ? { ...btnSecondary, height: 32, fontSize: 12, opacity: 0.72 }
+                                : !d.available
                                 ? { ...btnSecondary, height: 32, fontSize: 12, opacity: 0.45 }
                                 : requestedDonors[d.name]
                                 ? { ...btnSecondary, height: 32, fontSize: 12, color: 'var(--positive)', borderColor: 'var(--positive)' }
                                 : { ...btnSecondary, height: 32, fontSize: 12, color: 'var(--negative)', borderColor: 'var(--negative)' }
                             }
                           >
-                            {!d.available ? 'Offline' : requestedDonors[d.name] ? 'Request sent' : 'Request contact'}
+                            {isGuest ? (
+                              <>
+                                <Lock size={12} strokeWidth={1.6} />
+                                <span>Sign in to request</span>
+                              </>
+                            ) : !d.available ? (
+                              'Offline'
+                            ) : requestedDonors[d.name] ? (
+                              'Request sent'
+                            ) : (
+                              'Request contact'
+                            )}
                           </button>
                         </div>
                       </Card>
@@ -3370,13 +3634,20 @@ export default function DashboardApp({
                           <select
                             aria-label="Start conversation with a specialist"
                             value=""
+                            disabled={isGuest}
                             onChange={(e) => {
+                              if (isGuest) {
+                                handleRequireSignIn('messaging specialists');
+                                return;
+                              }
                               const doc = MOCK_DOCTORS_LIST.find((d) => String(d.id) === e.target.value);
                               if (doc) openChatWithSpecialist(doc);
                             }}
-                            style={{ ...inputBase, height: 36, fontSize: 12, cursor: 'pointer' }}
+                            style={{ ...inputBase, height: 36, fontSize: 12, cursor: isGuest ? 'not-allowed' : 'pointer', opacity: isGuest ? 0.6 : 1 }}
                           >
-                            <option value="">+ Message a specialist...</option>
+                            <option value="">
+                              {isGuest ? 'Specialist DMs locked in demo' : '+ Message a specialist...'}
+                            </option>
                             {MOCK_DOCTORS_LIST.map((d) => (
                               <option key={d.id} value={d.id}>
                                 {d.name} ({d.spec})
@@ -3514,28 +3785,44 @@ export default function DashboardApp({
                           ))}
                         </div>
 
-                        <div style={{ padding: 12, borderTop: '1px solid var(--border-hairline)', display: 'flex', gap: 8 }}>
-                          <input
-                            type="text"
-                            placeholder="Write a message"
-                            value={dmInput}
-                            onChange={(e) => setDmInput(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' && dmInput.trim()) {
-                                handleSendDm();
-                              }
-                            }}
-                            style={{ ...inputBase, flex: 1 }}
-                          />
-                          <button
-                            type="button"
-                            onClick={() => handleSendDm()}
-                            style={{ ...btnPrimary, height: 40 }}
-                          >
-                            <Send size={15} strokeWidth={1.5} />
-                            <span>Send</span>
-                          </button>
-                        </div>
+                        {isGuest && isPractitionerContact(activeChatContact) ? (
+                          <div style={{ padding: 12, borderTop: '1px solid var(--border-hairline)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, background: 'var(--bg-raised)' }}>
+                            <span style={{ fontSize: 12.5, color: 'var(--text-secondary)', display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                              <Lock size={14} strokeWidth={1.6} style={{ color: 'var(--accent)' }} />
+                              Practitioner messaging requires a signed-in account.
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleRequireSignIn(`messaging ${activeChatContact}`, 'signup')}
+                              style={{ ...btnPrimary, height: 34, fontSize: 12 }}
+                            >
+                              Sign in to message
+                            </button>
+                          </div>
+                        ) : (
+                          <div style={{ padding: 12, borderTop: '1px solid var(--border-hairline)', display: 'flex', gap: 8 }}>
+                            <input
+                              type="text"
+                              placeholder="Write a message"
+                              value={dmInput}
+                              onChange={(e) => setDmInput(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' && dmInput.trim()) {
+                                  handleSendDm();
+                                }
+                              }}
+                              style={{ ...inputBase, flex: 1 }}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleSendDm()}
+                              style={{ ...btnPrimary, height: 40 }}
+                            >
+                              <Send size={15} strokeWidth={1.5} />
+                              <span>Send</span>
+                            </button>
+                          </div>
+                        )}
                       </Card>
                     )}
                   </div>
@@ -3800,7 +4087,7 @@ export default function DashboardApp({
 
       {/* ── MODALS & DRAWERS ── */}
       <AnimatePresence>
-        {selectedDoctorForBooking && (
+        {!isGuest && selectedDoctorForBooking && (
           <AppointmentBookingModal
             doctor={selectedDoctorForBooking}
             initialBooking={reschedulingAppointment}
@@ -3830,7 +4117,7 @@ export default function DashboardApp({
       </AnimatePresence>
 
       <AnimatePresence>
-        {activeVideoCallDoctor && (
+        {!isGuest && activeVideoCallDoctor && (
           <TelehealthVideoRoomModal
             doctor={activeVideoCallDoctor}
             patientName={userName}
@@ -3883,7 +4170,7 @@ export default function DashboardApp({
       </AnimatePresence>
 
       <AnimatePresence>
-        {isAddDocOpen && (
+        {!isGuest && isAddDocOpen && (
           <AddDocumentModal
             onClose={() => setIsAddDocOpen(false)}
             onAdd={(doc) => {

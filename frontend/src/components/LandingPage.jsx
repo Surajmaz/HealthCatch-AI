@@ -177,13 +177,14 @@ export default function LandingPage({
   isDarkMode,
   setIsDarkMode,
   pendingVerification,
+  initialAuthFocus,
   emailLinkNeedsEmail,
   emailLinkError,
   onConfirmEmailLinkEmail,
   onGoogleProfileCompleted,
   onCancelVerification,
 }) {
-  const [authView, setAuthView] = useState('login'); // 'login' | 'signup' | 'reset' | 'verify-otp' | 'verify-firebase-email' | 'verify-google-profile' | 'verify-google-link' | 'confirm-email-link'
+  const [authView, setAuthView] = useState(() => initialAuthFocus?.view || 'login'); // 'login' | 'signup' | 'reset' | 'verify-otp' | 'verify-firebase-email' | 'verify-google-profile' | 'verify-google-link' | 'confirm-email-link'
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [heroChatMessages, setHeroChatMessages] = useState([INITIAL_AI_MESSAGE]);
@@ -277,10 +278,14 @@ export default function LandingPage({
     googleBloodGroup ?? (googleVerifyTarget?.bloodGroup || pendingGoogleProfile?.bloodGroup || '');
 
   useEffect(() => {
-    if (emailLinkNeedsEmail || pendingVerification) {
-      document.getElementById('auth-section')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (emailLinkNeedsEmail || pendingVerification || initialAuthFocus?.ts) {
+      const timer = setTimeout(() => {
+        document.getElementById('auth-section')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 120);
+      return () => clearTimeout(timer);
     }
-  }, [emailLinkNeedsEmail, pendingVerification]);
+    return undefined;
+  }, [emailLinkNeedsEmail, pendingVerification, initialAuthFocus]);
 
   const scrollTo = (id) => {
     setMobileMenuOpen(false);
@@ -1385,6 +1390,8 @@ export default function LandingPage({
                 statusLabel={heroApiStatusLabel}
                 apiKeyConfigured={apiHealth.apiKeyConfigured}
                 variant="hero"
+                isDemo
+                onRequireAuth={() => scrollTo('auth-section')}
               />
             </motion.div>
           </div>

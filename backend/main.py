@@ -134,6 +134,38 @@ RATE_LIMIT_WINDOW_SECONDS = 60
 MAX_REQUESTS_PER_WINDOW = 60
 client_requests = defaultdict(list)
 
+# ── Demo / Unauthenticated AI & Triage Quotas ────────────────────────────
+DEMO_QUOTA_WINDOW_SECONDS = 3600
+DEMO_CHAT_LIMIT = 3
+DEMO_TRIAGE_LIMIT = 2
+demo_chat_requests = defaultdict(list)
+demo_triage_requests = defaultdict(list)
+
+
+def _consume_demo_quota(bucket: defaultdict, client_ip: str, limit: int, limit_message: str) -> int:
+    """Enforces per-IP hourly quota for unauthenticated/demo callers and returns remaining uses."""
+    now = time.time()
+    if len(bucket) > 2000:
+        bucket.clear()
+    recent = [ts for ts in bucket[client_ip] if now - ts < DEMO_QUOTA_WINDOW_SECONDS]
+    if len(recent) >= limit:
+        bucket[client_ip] = recent
+        raise HTTPException(status_code=429, detail=limit_message)
+    recent.append(now)
+    bucket[client_ip] = recent
+    return max(0, limit - len(recent))
+
+
+async def _optional_firebase_user(request: Request) -> Optional[dict]:
+    """Returns verified Firebase user if Authorization Bearer token is present, otherwise None."""
+    auth_header = request.headers.get("authorization", "").strip()
+    if not auth_header.lower().startswith("bearer "):
+        return None
+    id_token = auth_header[7:].strip()
+    if not id_token or not FIREBASE_WEB_API_KEY:
+        return None
+    return await asyncio.to_thread(_verify_firebase_token_sync, id_token)
+
 
 @app.middleware("http")
 async def rate_limit_middleware(request: Request, call_next):
@@ -295,6 +327,7 @@ async def get_emergency_hotlines():
 @app.post("/api/symptom-triage")
 @app.post("/symptom-triage")
 async def triage_symptoms(
+    request: Request,
     symptom_description: str = Form(...),
     duration_days: int = Form(1),
     severity_1_to_10: int = Form(5),
@@ -324,6 +357,17 @@ async def triage_symptoms(
             "home_care_suitable": False,
         }
 
+    caller = await _optional_firebase_user(request)
+    demo_meta = {}
+    if not caller:
+        rem = _consume_demo_quota(
+            demo_triage_requests,
+            _client_ip(request),
+            DEMO_TRIAGE_LIMIT,
+            f"Demo symptom triage limit reached ({DEMO_TRIAGE_LIMIT} checks). Sign in or create a free account to continue.",
+        )
+        demo_meta = {"demo_mode": True, "demo_remaining": rem}
+
     if severity_1_to_10 >= 7 or (has_fever and duration_days >= 3):
         return {
             "tier": "URGENT_CARE",
@@ -331,6 +375,7 @@ async def triage_symptoms(
             "risk_score": 7,
             "recommendation": "Schedule an urgent consultation with a clinic or telehealth clinician for a full evaluation.",
             "home_care_suitable": False,
+            **demo_meta,
         }
 
     if duration_days >= 5 or severity_1_to_10 >= 5:
@@ -340,6 +385,7 @@ async def triage_symptoms(
             "risk_score": 4,
             "recommendation": "Book a routine appointment with your general physician to review persistent symptoms.",
             "home_care_suitable": True,
+            **demo_meta,
         }
 
     return {
@@ -348,6 +394,7 @@ async def triage_symptoms(
         "risk_score": 2,
         "recommendation": "Maintain hydration, rest, and symptom tracking. Seek medical care if symptoms worsen or persist beyond 72 hours.",
         "home_care_suitable": True,
+        **demo_meta,
     }
 
 
@@ -429,13 +476,14 @@ def _resolve_mime_type(file: UploadFile) -> str:
 @app.post("/api/chat")
 @app.post("/chat")
 async def chat_with_agent(
+    request: Request,
     message: str = Form(""),
     mode: str = Form("general"),
     file: Optional[UploadFile] = File(None),
 ):
     """
     Multimodal health chat endpoint powered by Gemini models with built-in clinical fallback.
-    Supports general guidance, symptom context, mental health support, and nutrition coaching.
+    Unauthenticated/demo requests are capped and restricted from lab/image file uploads.
     """
     clean_message = message.strip()[:8000] if message else ""
 
@@ -455,6 +503,26 @@ async def chat_with_agent(
                 "source": "safety-triage",
             }
 
+    caller = await _optional_firebase_user(request)
+    is_demo_caller = caller is None
+    has_attachment = bool(file and hasattr(file, "filename") and file.filename)
+
+    if is_demo_caller and has_attachment:
+        raise HTTPException(
+            status_code=403,
+            detail="Lab PDF and prescription image uploads require a signed-in account. Sign in or create a free account to analyze files.",
+        )
+
+    demo_meta = {}
+    if is_demo_caller:
+        rem = _consume_demo_quota(
+            demo_chat_requests,
+            _client_ip(request),
+            DEMO_CHAT_LIMIT,
+            f"Demo AI limit reached ({DEMO_CHAT_LIMIT} free messages). Sign in or create a free account for unlimited AI chat.",
+        )
+        demo_meta = {"demo_mode": True, "demo_remaining": rem}
+
     if not GEMINI_API_KEY:
         fallback_reply = generate_offline_fallback_response(clean_message, mode=mode)
         return {
@@ -462,6 +530,7 @@ async def chat_with_agent(
             "model": "offline-clinical-advisor",
             "source": "fallback",
             "notice": "Gemini API key not configured; built-in clinical guidance is active.",
+            **demo_meta,
         }
 
     try:
@@ -519,7 +588,7 @@ async def chat_with_agent(
             "generationConfig": {
                 "temperature": 0.6,
                 "topP": 0.95,
-                "maxOutputTokens": 1024,
+                "maxOutputTokens": 450 if is_demo_caller else 1024,
             },
         }
 
@@ -551,7 +620,7 @@ async def chat_with_agent(
                     reply_parts = candidates[0]["content"]["parts"]
                     reply = "".join(p.get("text", "") for p in reply_parts if isinstance(p, dict)).strip()
                     if reply:
-                        return {"reply": reply, "model": model_id, "source": "gemini"}
+                        return {"reply": reply, "model": model_id, "source": "gemini", **demo_meta}
                 except (KeyError, IndexError, TypeError):
                     finish_reason = candidates[0].get("finishReason", "unknown")
                     last_error = f"finishReason: {finish_reason}"
@@ -568,6 +637,7 @@ async def chat_with_agent(
             "source": "fallback",
             "notice": "Gemini API unavailable; built-in clinical guidance served.",
             "error_detail": str(last_error) if last_error else None,
+            **demo_meta,
         }
 
     except Exception as exc:
@@ -578,6 +648,7 @@ async def chat_with_agent(
             "source": "fallback",
             "notice": "Temporary server issue; built-in clinical guidance served.",
             "error_detail": str(exc),
+            **demo_meta,
         }
 
 
