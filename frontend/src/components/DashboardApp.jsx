@@ -37,7 +37,7 @@ import {
 } from '../utils/storage';
 import { soundEngine, generateQrPngDataUrl, buildPassportShareUrl } from '../utils/qr';
 import {
-  INITIAL_AI_MESSAGE,
+  createInitialModeThreads,
   BLOOD_GROUP_OPTIONS,
   MOCK_DOCTORS_LIST,
   INITIAL_MARKET_ITEMS,
@@ -404,8 +404,20 @@ export default function DashboardApp({
     return feedPosts;
   }, [feedPosts, feedFilterTab]);
 
-  // AI Chatbot (shared across Overview top card and full AI Health Chat tab)
-  const [chatMessages, setChatMessages] = usePersistentState(`${storagePrefix}_chat`, [INITIAL_AI_MESSAGE]);
+  // AI Chatbot (per-personality isolated sessions saved across tabs)
+  const [chatThreads, setChatThreads] = usePersistentState(`${storagePrefix}_chat_by_mode`, () => {
+    const defaults = createInitialModeThreads();
+    try {
+      const legacyRaw = localStorage.getItem(`${storagePrefix}_chat`);
+      const legacy = legacyRaw ? JSON.parse(legacyRaw) : null;
+      if (Array.isArray(legacy) && legacy.length > 0) {
+        defaults.general = legacy;
+      }
+    } catch {
+      // ignore legacy chat migration errors
+    }
+    return defaults;
+  });
   const [chatMode, setChatMode] = useState('general');
 
   // Breathing Guide
@@ -1325,8 +1337,8 @@ export default function DashboardApp({
                   <div style={{ marginBottom: 20 }}>
                     <AiAssistantPanel
                       id="dashboard-ai-bot"
-                      messages={chatMessages}
-                      setMessages={setChatMessages}
+                      messagesByMode={chatThreads}
+                      setMessagesByMode={setChatThreads}
                       mode={chatMode}
                       setMode={setChatMode}
                       statusLabel={apiStatusLabel}
@@ -2578,8 +2590,8 @@ export default function DashboardApp({
               >
                 <AiAssistantPanel
                   id="full-ai-bot"
-                  messages={chatMessages}
-                  setMessages={setChatMessages}
+                  messagesByMode={chatThreads}
+                  setMessagesByMode={setChatThreads}
                   mode={chatMode}
                   setMode={setChatMode}
                   statusLabel={apiStatusLabel}

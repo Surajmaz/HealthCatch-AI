@@ -18,7 +18,7 @@ import { auth, provider } from '../firebase';
 import heroDarkUrl from '../assets/hero-dark.webp';
 import heroLightUrl from '../assets/hero-light.webp';
 import AiAssistantPanel from './AiAssistantPanel';
-import { INITIAL_AI_MESSAGE, BLOOD_GROUP_OPTIONS } from '../data/mockData';
+import { createInitialModeThreads, BLOOD_GROUP_OPTIONS } from '../data/mockData';
 import { BrandMark, Card, GoogleIcon, InputField, SectionHeader } from './ui';
 import {
   apiUrl,
@@ -28,6 +28,7 @@ import {
   fetchMemberAccountStatus,
 } from '../utils/api';
 import {
+  usePersistentState,
   writePendingSignup,
   clearPendingSignup,
   saveUserProfile,
@@ -187,7 +188,10 @@ export default function LandingPage({
   const [authView, setAuthView] = useState(() => initialAuthFocus?.view || 'login'); // 'login' | 'signup' | 'reset' | 'verify-otp' | 'verify-firebase-email' | 'verify-google-profile' | 'verify-google-link' | 'confirm-email-link'
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const [heroChatMessages, setHeroChatMessages] = useState([INITIAL_AI_MESSAGE]);
+  const [heroChatThreads, setHeroChatThreads] = usePersistentState(
+    'hc_landing_chat_by_mode',
+    createInitialModeThreads
+  );
   const [heroChatMode, setHeroChatMode] = useState('general');
   const [apiHealth, setApiHealth] = useState({ checked: false, online: false, apiKeyConfigured: false });
 
@@ -1383,8 +1387,8 @@ export default function LandingPage({
             >
               <AiAssistantPanel
                 id="hero-ai-bot"
-                messages={heroChatMessages}
-                setMessages={setHeroChatMessages}
+                messagesByMode={heroChatThreads}
+                setMessagesByMode={setHeroChatThreads}
                 mode={heroChatMode}
                 setMode={setHeroChatMode}
                 statusLabel={heroApiStatusLabel}

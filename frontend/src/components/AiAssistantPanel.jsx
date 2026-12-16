@@ -3,27 +3,15 @@ import { Bot, Send, Paperclip, RotateCcw, X, ArrowUpRight, Lock } from 'lucide-r
 import { sendAiChatMessage } from '../utils/api';
 import { toast } from '../utils/toast';
 import { DEMO_AI_LIMIT, incrementDemoUsage, readDemoUsage } from '../utils/storage';
-import { INITIAL_AI_MESSAGE } from '../data/mockData';
+import { AI_MODES, AI_MODE_CONFIG, INITIAL_AI_MESSAGE } from '../data/mockData';
 import { Card, FormattedText } from './ui';
-
-const CHAT_MODES = [
-  { id: 'general', label: 'General' },
-  { id: 'symptoms', label: 'Symptoms' },
-  { id: 'mental_health', label: 'Counselor' },
-  { id: 'nutrition', label: 'Nutrition' },
-];
-
-const QUICK_PROMPTS = [
-  'Explain a 118/76 mmHg reading',
-  'How to reduce afternoon fatigue',
-  'Hydration plan for 10k steps',
-  'What do elevated neutrophils mean',
-];
 
 export default function AiAssistantPanel({
   id,
   messages,
   setMessages,
+  messagesByMode,
+  setMessagesByMode,
   mode,
   setMode,
   statusLabel = 'Clinical fallback',
@@ -36,7 +24,7 @@ export default function AiAssistantPanel({
 }) {
   const [input, setInput] = useState('');
   const [file, setFile] = useState(null);
-  const [isLoading, setIsLoading] = useState(false);
+  const [loadingByMode, setLoadingByMode] = useState({});
   const [demoAiUsed, setDemoAiUsed] = useState(() => readDemoUsage().aiMessages);
   const [isNarrow, setIsNarrow] = useState(() =>
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -45,7 +33,35 @@ export default function AiAssistantPanel({
   );
   const threadRef = useRef(null);
   const inputRef = useRef(null);
-  const prevMsgCountRef = useRef(messages.length);
+
+  const activePersona = AI_MODE_CONFIG[mode] || AI_MODES[0];
+  const activeMessages = messagesByMode
+    ? Array.isArray(messagesByMode[mode]) && messagesByMode[mode].length > 0
+      ? messagesByMode[mode]
+      : [activePersona.initialMessage]
+    : Array.isArray(messages) && messages.length > 0
+    ? messages
+    : [INITIAL_AI_MESSAGE];
+  const isLoading = Boolean(loadingByMode[mode]);
+  const prevMsgCountRef = useRef(activeMessages.length);
+  const prevModeRef = useRef(mode);
+
+  const updateThreadForMode = (targetMode, updater) => {
+    const persona = AI_MODE_CONFIG[targetMode] || AI_MODES[0];
+    if (setMessagesByMode) {
+      setMessagesByMode((prev) => {
+        const baseMap = prev && typeof prev === 'object' ? prev : {};
+        const prevList =
+          Array.isArray(baseMap[targetMode]) && baseMap[targetMode].length > 0
+            ? baseMap[targetMode]
+            : [{ ...persona.initialMessage }];
+        const nextList = typeof updater === 'function' ? updater(prevList) : updater;
+        return { ...baseMap, [targetMode]: nextList };
+      });
+    } else if (setMessages) {
+      setMessages(updater);
+    }
+  };
 
   useEffect(() => {
     const syncDemo = (e) => {
@@ -65,8 +81,9 @@ export default function AiAssistantPanel({
   }, []);
 
   useEffect(() => {
-    const appended = messages.length > prevMsgCountRef.current;
-    if ((appended || isLoading) && threadRef.current) {
+    const modeChanged = mode !== prevModeRef.current;
+    const appended = !modeChanged && activeMessages.length > prevMsgCountRef.current;
+    if ((modeChanged || appended || isLoading) && threadRef.current) {
       if (typeof threadRef.current.scrollTo === 'function') {
         threadRef.current.scrollTo({
           top: threadRef.current.scrollHeight,
@@ -76,13 +93,15 @@ export default function AiAssistantPanel({
         threadRef.current.scrollTop = threadRef.current.scrollHeight;
       }
     }
-    prevMsgCountRef.current = messages.length;
-  }, [messages.length, isLoading]);
+    prevMsgCountRef.current = activeMessages.length;
+    prevModeRef.current = mode;
+  }, [mode, activeMessages.length, isLoading]);
 
   const demoRemaining = Math.max(0, DEMO_AI_LIMIT - demoAiUsed);
   const demoLimitReached = isDemo && demoRemaining <= 0;
 
   const handleSend = async (overrideText) => {
+    const targetMode = mode;
     const text = (overrideText ?? input).trim();
     const attached = isDemo ? null : file;
     if (!text && !attached) return;
@@ -93,25 +112,27 @@ export default function AiAssistantPanel({
       return;
     }
 
+    const sessionHistory = activeMessages.slice(1).slice(-8);
     const userMsg = {
       sender: 'user',
       text: text || `Attached file: ${attached?.name}`,
       attachmentName: attached?.name || null,
     };
 
-    setMessages((prev) => [...prev, userMsg]);
+    updateThreadForMode(targetMode, (prev) => [...prev, userMsg]);
     setInput('');
     setFile(null);
-    setIsLoading(true);
+    setLoadingByMode((prev) => ({ ...prev, [targetMode]: true }));
 
     try {
       const result = await sendAiChatMessage({
         message: text,
-        mode,
+        mode: targetMode,
+        history: sessionHistory,
         file: attached,
         isDemo,
       });
-      setMessages((prev) => [
+      updateThreadForMode(targetMode, (prev) => [
         ...prev,
         {
           sender: 'bot',
@@ -133,7 +154,7 @@ export default function AiAssistantPanel({
         }
       }
     } finally {
-      setIsLoading(false);
+      setLoadingByMode((prev) => ({ ...prev, [targetMode]: false }));
     }
   };
 
@@ -178,7 +199,7 @@ export default function AiAssistantPanel({
           <div style={{ minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '4px 8px' }}>
               <h3 style={{ fontSize: isFull ? 18 : 15, fontWeight: 500, margin: 0 }}>
-                AI Health Assistant
+                {activePersona.personaTitle}
               </h3>
               <span
                 className="mono"
@@ -219,9 +240,7 @@ export default function AiAssistantPanel({
             </div>
             {!isFull && (
               <p style={{ fontSize: 12, color: 'var(--text-secondary)', margin: '2px 0 0' }}>
-                {isDemo
-                  ? 'Limited demo preview (3 prompts · sign in for lab PDF uploads & unlimited chat)'
-                  : 'Ask health questions, screen symptoms, or attach a lab PDF or image'}
+                {isDemo ? activePersona.demoSubtitle : activePersona.subtitle}
               </p>
             )}
           </div>
@@ -240,13 +259,21 @@ export default function AiAssistantPanel({
               maxWidth: '100%',
             }}
           >
-            {CHAT_MODES.map((m) => {
+            {AI_MODES.map((m) => {
               const active = mode === m.id;
+              const hasSavedHistory = Boolean(
+                messagesByMode && Array.isArray(messagesByMode[m.id]) && messagesByMode[m.id].length > 1
+              );
               return (
                 <button
                   key={m.id}
                   type="button"
-                  onClick={() => setMode(m.id)}
+                  aria-pressed={active}
+                  onClick={() => {
+                    if (m.id !== mode) {
+                      setMode(m.id);
+                    }
+                  }}
                   style={{
                     height: 28,
                     padding: compactMobile ? '0 8px' : '0 10px',
@@ -259,20 +286,35 @@ export default function AiAssistantPanel({
                     cursor: 'pointer',
                     boxShadow: active ? 'var(--shadow-sm)' : 'none',
                     transition: 'background-color 140ms var(--ease-out), color 140ms var(--ease-out)',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
                   }}
                 >
-                  {m.label}
+                  <span>{m.label}</span>
+                  {hasSavedHistory && (
+                    <span
+                      title={`Saved ${m.label} conversation`}
+                      style={{
+                        width: 5,
+                        height: 5,
+                        borderRadius: '50%',
+                        background: 'var(--accent)',
+                        opacity: active ? 1 : 0.75,
+                      }}
+                    />
+                  )}
                 </button>
               );
             })}
           </div>
 
-          {messages.length > 1 && (
+          {activeMessages.length > 1 && (
             <button
               type="button"
               onClick={() => {
-                setMessages([INITIAL_AI_MESSAGE]);
-                toast('Started new chat thread');
+                updateThreadForMode(mode, () => [{ ...activePersona.initialMessage }]);
+                toast(`Started fresh ${activePersona.label} session`);
               }}
               style={{
                 height: 36,
@@ -322,7 +364,7 @@ export default function AiAssistantPanel({
 
       {/* Quick Prompt Chips */}
       <div className="hc-scroll" style={{ display: 'flex', gap: 8, overflowX: 'auto', maxWidth: '100%', minWidth: 0, paddingBottom: 4 }}>
-        {QUICK_PROMPTS.map((promptText) => (
+        {activePersona.quickPrompts.map((promptText) => (
           <button
             key={promptText}
             type="button"
@@ -350,8 +392,9 @@ export default function AiAssistantPanel({
 
       {/* Message Thread */}
       <div
+        key={mode}
         ref={threadRef}
-        className="hc-scroll"
+        className="hc-scroll hc-enter"
         style={{
           ...(isFull ? { flex: 1, minHeight: 240 } : { height: threadHeight }),
           overflowY: 'auto',
@@ -365,7 +408,7 @@ export default function AiAssistantPanel({
           gap: 12,
         }}
       >
-        {messages.map((msg, i) => (
+        {activeMessages.map((msg, i) => (
           <div
             key={i}
             className={i > 0 ? 'hc-enter' : undefined}
@@ -585,10 +628,8 @@ export default function AiAssistantPanel({
             type="text"
             placeholder={
               isDemo
-                ? `Demo AI (${demoRemaining} of ${DEMO_AI_LIMIT} messages left)`
-                : compactMobile
-                ? 'Ask about symptoms or labs'
-                : 'Ask about symptoms, labs, or nutrition'
+                ? `Demo ${activePersona.label} (${demoRemaining}/${DEMO_AI_LIMIT} left)`
+                : activePersona.placeholder
             }
             value={input}
             onChange={(e) => setInput(e.target.value)}

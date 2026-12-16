@@ -254,40 +254,50 @@ def generate_offline_fallback_response(message: str, mode: str = "general") -> s
                 "Professional responders and counselors are available 24/7."
             )
 
-    if mode == "mental_health" or any(k in msg_lower for k in ["anxiety", "anxious", "panic", "stress", "overwhelmed", "scared"]):
+    clean_mode = (mode or "general").strip().lower()
+
+    if clean_mode == "mental_health" or (
+        clean_mode == "general"
+        and any(k in msg_lower for k in ["anxiety", "anxious", "panic", "stress", "overwhelmed", "scared"])
+    ):
         return (
-            "That sounds heavy to carry right now. Try pacing your breath for a minute to steady your nervous system:\n\n"
-            "4-7-8 Breathing Exercise\n"
+            "I hear you, and it makes complete sense to take a steady pause right now.\n\n"
+            "Try 4-7-8 Grounding Breath:\n"
             "1. Inhale quietly through your nose for 4 seconds.\n"
             "2. Hold gently for 7 seconds.\n"
             "3. Exhale slowly through your mouth for 8 seconds.\n"
-            "4. Repeat for 3 to 4 cycles.\n\n"
-            "If you want to talk through what brought this on today, share as much or as little as feels comfortable."
+            "4. Repeat for 3 to 4 unhurried cycles.\n\n"
+            "If you want to talk through what is feeling heaviest today, we can break it down one small piece at a time."
         )
 
-    if mode == "symptoms" or any(k in msg_lower for k in ["headache", "fever", "cold", "flu", "cough", "throat", "pain"]):
+    if clean_mode == "symptoms" or (
+        clean_mode == "general"
+        and any(k in msg_lower for k in ["headache", "fever", "cold", "flu", "cough", "throat", "pain"])
+    ):
         return (
-            "Thank you for noting these symptoms. Helpful first steps while you monitor how things progress:\n\n"
-            "- Hydration: Sip water, broth, or electrolyte solutions regularly.\n"
-            "- Rest: Prioritize uninterrupted sleep and avoid strenuous exertion.\n"
-            "- Tracking: Note your temperature and whether symptoms ease or worsen over 48 hours.\n\n"
-            "Clinical notice: Use over-the-counter medications only per label directions or a clinician's advice. "
-            "Seek prompt medical care if a fever rises above 39°C (102°F), lasts more than 3 days, or brings neck stiffness, confusion, or shortness of breath."
+            "Thank you for describing what you are experiencing. While a clinician is needed for a formal diagnosis, here is a structured way to assess this right now:\n\n"
+            "- Track onset & severity: Note when symptoms started, pain or discomfort level (1–10), and any fever readings.\n"
+            "- Supportive care: Maintain steady fluids (water, broth, or oral electrolytes) and restful recovery.\n"
+            "- Questions for a doctor: Ask whether symptom duration, fever pattern, or exam findings suggest viral vs. treatable causes.\n\n"
+            "Red-flag warning: Seek urgent evaluation for high fever above 39°C (102°F), symptoms lasting over 3–5 days, severe chest/head pain, stiff neck, or trouble breathing."
         )
 
-    if mode == "nutrition" or any(k in msg_lower for k in ["diet", "food", "nutrition", "protein", "weight", "calories", "meal"]):
+    if clean_mode == "nutrition" or (
+        clean_mode == "general"
+        and any(k in msg_lower for k in ["diet", "food", "nutrition", "protein", "weight", "calories", "meal"])
+    ):
         return (
-            "Steady nutrition supports daily energy, recovery, and metabolic balance:\n\n"
-            "- Plate balance: Fill half your plate with non-starchy vegetables, one quarter with lean protein, and one quarter with whole-food complex carbohydrates.\n"
-            "- Daily hydration: Target roughly 30 to 35 ml of fluids per kg of body weight.\n"
-            "- Protein baseline: Roughly 1.2 to 1.6 g per kg of body weight supports recovery for active adults.\n\n"
-            "Share your specific goal or dietary restrictions to narrow this down further."
+            "Let us build a practical nutrition approach around balanced meals and steady energy:\n\n"
+            "- Plate structure: Fill half your plate with high-fiber vegetables, one quarter with lean or plant protein, and one quarter with whole-food complex carbs.\n"
+            "- Daily hydration: Aim for ~30 to 35 ml of fluids per kg of body weight across the day.\n"
+            "- Protein pacing: Target roughly 20–30 g of protein per main meal (or 1.2–1.6 g/kg/day if active) to support recovery and satiety.\n\n"
+            "Tell me your dietary preferences (veg, non-veg, vegan) or fitness goal so I can tailor meal examples."
         )
 
     return (
         f"Received your note: \"{message[:100]}\".\n\n"
-        "You can switch between General, Symptoms, Counselor, and Nutrition modes above, or attach a lab report or prescription image for review. "
-        "Note: Live Gemini model responses require GEMINI_API_KEY to be configured on the server; built-in guidance is active."
+        "For Everyday Wellness guidance: steady hydration, balanced fiber/protein meals, consistent sleep hours, and tracking key vitals help build a clear health baseline. "
+        "Note: Live Gemini model responses require GEMINI_API_KEY configured on the server; built-in clinical guidance is active."
     )
 
 
@@ -479,6 +489,7 @@ async def chat_with_agent(
     request: Request,
     message: str = Form(""),
     mode: str = Form("general"),
+    history: str = Form("[]"),
     file: Optional[UploadFile] = File(None),
 ):
     """
@@ -536,28 +547,31 @@ async def chat_with_agent(
     try:
         system_prompts = {
             "mental_health": (
-                "You are an empathetic, clinically grounded mental wellness assistant for HealthCatch AI. "
-                "Acknowledge the user's experience calmly, offer practical cognitive-behavioral or breathing techniques, "
-                "and remind them clearly that you are an AI assistant, not a licensed therapist. Keep formatting clean plain text without excessive markdown."
+                "You are Calm Wellness Counselor, an empathetic, emotionally attuned mental wellness companion inside HealthCatch AI. "
+                "Adopt a warm, gentle, unhurried counseling voice: validate feelings first without jumping straight into dry medical bullet lists, "
+                "ask 1 supportive reflective question, suggest a practical grounding, CBT reframing, or breathing step when helpful, "
+                "and remind users gently that you are a supportive AI companion rather than a licensed therapist."
             ),
             "symptoms": (
-                "You are a clinical triage information assistant for HealthCatch AI. "
-                "Explain medical terms plainly, outline common possibilities without diagnosing, suggest specific questions to ask a doctor, "
-                "and clearly note red-flag signs that warrant urgent evaluation."
+                "You are Clinical Symptom Specialist inside HealthCatch AI. "
+                "Adopt a focused, structured clinical triage persona: organize every reply with (1) brief clarification questions "
+                "(onset, duration, severity, associated signs) if incomplete, (2) common non-diagnostic possibilities in plain language, "
+                "(3) safe self-care notes and specific questions to ask a doctor, and (4) clear urgent care red-flag signs."
             ),
             "nutrition": (
-                "You are a preventive nutrition coach for HealthCatch AI. "
-                "Provide practical, whole-food dietary guidance, hydration targets, and balanced habits. "
-                "Avoid extreme diets or unproven supplements."
+                "You are Preventive Nutrition Coach inside HealthCatch AI. "
+                "Adopt an encouraging, practical dietitian-coach persona focused on whole-food meals, protein/fiber balance, glycemic stability, "
+                "realistic snack swaps, and daily hydration targets tailored to lifestyle. Keep plans actionable with concrete food portions, and avoid extreme fads."
             ),
             "general": (
-                "You are a knowledgeable, calm health assistant for HealthCatch AI. "
-                "Keep responses clear, structured, and concise. When reviewing an attached lab report or prescription, "
-                "explain terms in plain language and advise confirming changes with the prescribing clinician."
+                "You are HealthCatch AI General Health Assistant. "
+                "Adopt a clear, calm holistic wellness educator persona for vitals, sleep, preventive routines, medications, and plain-language lab report review. "
+                "Advise confirming any medication or treatment adjustments with a licensed clinician."
             ),
         }
 
-        system_instruction = system_prompts.get(mode, system_prompts["general"])
+        clean_mode = (mode or "general").strip().lower()
+        system_instruction = system_prompts.get(clean_mode, system_prompts["general"])
         parts = [{"text": clean_message if clean_message else "Please review and explain the attached medical file."}]
 
         if file and hasattr(file, "filename") and file.filename:
@@ -582,9 +596,25 @@ async def chat_with_agent(
             base64_data = base64.b64encode(file_bytes).decode("utf-8")
             parts.append({"inline_data": {"mime_type": mime_type, "data": base64_data}})
 
+        contents = []
+        try:
+            parsed_history = json.loads(history or "[]")
+            if isinstance(parsed_history, list):
+                for turn in parsed_history[-8:]:
+                    if not isinstance(turn, dict):
+                        continue
+                    role = "user" if turn.get("role") == "user" else "model"
+                    text = str(turn.get("text") or "").strip()[:1200]
+                    if text:
+                        contents.append({"role": role, "parts": [{"text": text}]})
+        except Exception:
+            pass
+
+        contents.append({"role": "user", "parts": parts})
+
         payload = {
             "system_instruction": {"parts": [{"text": system_instruction}]},
-            "contents": [{"role": "user", "parts": parts}],
+            "contents": contents,
             "generationConfig": {
                 "temperature": 0.6,
                 "topP": 0.95,

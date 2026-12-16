@@ -110,10 +110,28 @@ export function computeTriageFallback({ description, days, severity, hasFever, h
   };
 }
 
-export async function sendAiChatMessage({ message = '', mode = 'general', file = null, isDemo = false }) {
+export async function sendAiChatMessage({
+  message = '',
+  mode = 'general',
+  history = [],
+  file = null,
+  isDemo = false,
+}) {
   const formData = new FormData();
   formData.append('message', message);
   formData.append('mode', mode);
+  if (Array.isArray(history) && history.length > 0) {
+    const serialized = history
+      .slice(-8)
+      .map((item) => ({
+        role: item?.sender === 'user' ? 'user' : 'model',
+        text: String(item?.text || '').slice(0, 1200),
+      }))
+      .filter((item) => item.text.trim().length > 0);
+    if (serialized.length > 0) {
+      formData.append('history', JSON.stringify(serialized));
+    }
+  }
   if (file) formData.append('file', file);
 
   try {
