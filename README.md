@@ -1,17 +1,43 @@
 # HealthCatch AI
 
-Personal health tracking, multimodal Gemini clinical guidance, live browser telehealth, Firebase + Email OTP/Link verification, and Supabase-backed account governance with 14-day deletion recovery and a dual-authenticated stealth Admin Console, built on React, Vite, FastAPI, and Vercel Services.
+Personal health tracking, multimodal Gemini clinical guidance, per-mode persistent AI sessions, lab trends, vaccinations, wearables, family profiles, scannable QR health passport, expiring PIN-protected vault sharing, live browser telehealth, PWA offline support, anti-disposable-email protection, and Supabase-backed account governance with 14-day deletion recovery and a multi-admin stealth console — built on React, Vite, FastAPI, Firebase, Supabase, and Vercel Services.
 
 ---
 
 ## Features & Architecture
 
-- **Dashboard & Biometrics ([DashboardApp.jsx](frontend/src/components/DashboardApp.jsx))** — track hydration, daily steps, sleep hours, mood, allergies, and medications with per-user persistence (`localStorage` scoped per UID), a rolling 7-day SVG activity chart, and the **AI Health Assistant** positioned right at the top of the Overview.
-- **Multimodal AI Health Chat ([AiAssistantPanel.jsx](frontend/src/components/AiAssistantPanel.jsx), [main.py](backend/main.py))** — placed at the top of both the Landing Page hero and Dashboard Overview (and first in navigation), powered by Gemini (`gemini-3.5-flash-lite` primary with model fallback chain and built-in offline clinical guidance) supporting General, Symptoms, Counselor, and Nutrition modes plus file/image/PDF attachments up to 4 MB.
+### 1. Multimodal AI Health Assistant & Clinical Triage
+- **Top-Positioned, Mobile-Responsive AI Chat ([AiAssistantPanel.jsx](frontend/src/components/AiAssistantPanel.jsx), [main.py](backend/main.py))** — placed right at the top of both the Landing Page hero and Dashboard Overview (and first in navigation), powered by Gemini (`gemini-3.5-flash-lite` primary with model fallback chain and built-in offline clinical guidance).
+- **Per-Personality Persistent Sessions** — switch seamlessly between **General**, **Symptoms**, **Counselor**, and **Nutrition** personas; each mode maintains its own isolated, persistent conversation history (`localStorage` scoped per UID and mode) and supports file/image/PDF attachments up to 4 MB.
 - **Clinical Tools** — symptom urgency triage (`/api/symptom-triage`) with critical red-flag alerts and metabolic/cardio zone calculators (`/api/health-metrics`).
-- **Live Browser Telehealth & Medical Vault ([Modals.jsx](frontend/src/components/Modals.jsx))** — real `getUserMedia` camera/mic controls, screen sharing (`getDisplayMedia`), editable live visit notes saved into Medical Vault, plus uploaded file preview (`DocumentPreviewModal`) and original-file download.
-- **Strict Verification & Personal Info Gate ([App.jsx](frontend/src/App.jsx), [LandingPage.jsx](frontend/src/components/LandingPage.jsx))** — both Email/Password sign-up and Google Sign-In collect required personal profile details (Full name, Date of birth, Gender, Blood group, and Phone number) synced to profile and Supabase (`hc_accounts`); Email/Password accounts verify via stateless HMAC-signed 6-digit OTP (`/api/auth/send-otp`, `/api/auth/verify-otp`) with automatic fallback to Firebase built-in Email Verification (`sendEmailVerification`) when SMTP/Resend isn't available on free `.vercel.app` domains; Google Sign-In verifies via Firebase Email Link (`sendSignInLinkToEmail`); Guest Demo mode remains available for instant previews.
-- **14-Day Account Deletion Recovery & Stealth Admin Console ([AdminConsole.jsx](frontend/src/components/AdminConsole.jsx), [schema.sql](supabase/schema.sql))** — members can delete their account with a 14-day recoverable cooldown lock screen; expired records automatically purge PII; the Admin Console sits at a hidden route (`VITE_ADMIN_PATH`, zero UI links) and requires both an allowlisted Firebase email (`ADMIN_EMAILS`) and a rate-limited server passkey (`ADMIN_PASSKEY`).
+
+### 2. Personal Health Tracking & Care Hub
+- **Overview & Medication Adherence ([DashboardApp.jsx](frontend/src/components/DashboardApp.jsx), [CareHubViews.jsx](frontend/src/components/CareHubViews.jsx))** — track hydration, daily steps, sleep hours, mood, allergies, and medications with per-UID persistence, a rolling 7-day SVG activity chart, timed medicine reminders, snooze/mark-taken actions, refill alerts, and dose-missed tracking.
+- **Lab Report Tracking & Trends ([CareHubViews.jsx](frontend/src/components/CareHubViews.jsx), [mvp.js](frontend/src/utils/mvp.js))** — manual entry and AI-assisted OCR/report extraction (`/api/labs/extract`) for Glucose, Cholesterol, HbA1c, TSH, and CBC markers with trend visualizations, reference-range explanations, and medical disclaimers.
+- **Vaccination & Preventive-Care Timeline** — immunization records, dose history, and age/gender-aware routine screening recommendations.
+- **Family & Caregiver Profiles** — manage health records for dependants or elderly relatives in separate profiles with explicit consent, caregiver roles, and delegated emergency access.
+- **Wearable & Device Integrations** — sync workflows, permission management, and conflict detection for **Google Fit / Health Connect**, **Apple HealthKit**, **Fitbit**, **Garmin Connect**, and **Samsung Health**.
+- **Calendar & Appointment Reminders** — browser reminder notifications plus `.ics` download, Google Calendar, and Outlook Calendar export for booked specialist visits.
+
+### 3. Medical Vault, Expiring Document Sharing & Telehealth
+- **Medical Vault ([DashboardApp.jsx](frontend/src/components/DashboardApp.jsx), [Modals.jsx](frontend/src/components/Modals.jsx))** — responsive card grid with a 2×2 action bar (`Preview`, `Share`, `Download`, `Remove`), file upload, in-app preview (`DocumentPreviewModal`), and original-file download.
+- **Secure External Document Sharing ([CareHubViews.jsx](frontend/src/components/CareHubViews.jsx), [main.py](backend/main.py))** — create time-limited, optional PIN-protected, revocable share links (`/api/vault/share`, `/api/vault/share/access`, `/api/vault/share/revoke`) with recipient access audit logs (`/api/vault/share/{share_id}/audit`) and a dedicated `SharedDocumentViewer`.
+- **Live Browser Telehealth** — real `getUserMedia` camera/mic controls, screen sharing (`getDisplayMedia`), and editable live visit notes saved directly into Medical Vault.
+
+### 4. Scannable QR Health Passport, PWA Offline Support & Smooth Motion
+- **QR Health Passport ([qr.js](frontend/src/utils/qr.js))** — generates a real scannable QR code encoding a compact `?passport=...` URL (patient ID, name, age, DOB, blood group, allergies, and emergency contact) for instant emergency viewing without login.
+- **Installable PWA & Offline Shell ([manifest.webmanifest](frontend/public/manifest.webmanifest), [sw.js](frontend/public/sw.js))** — installable web app manifest and service worker (`healthcatch-shell-v1`) for offline access to cached views and local browser notifications.
+- **Lightweight Smooth Animations** — `framer-motion` transitions across views and modals tuned for low overhead.
+
+### 5. Verification, Fake-Email Protection & Guest Demo Restrictions
+- **Full Profile Gate ([App.jsx](frontend/src/App.jsx), [LandingPage.jsx](frontend/src/components/LandingPage.jsx))** — both Email/Password sign-up and Google Sign-In collect required personal profile details (Full name, Date of birth, Gender, Blood group, and Phone number) synced to Supabase (`hc_accounts`).
+- **Multi-Layer Fake / Disposable Email Protection (`/api/auth/check-email`)** — blocks throwaway/burner emails and domain typos using deterministic rules, live DNS MX/A checks, and Gemini AI domain risk screening.
+- **Email OTP & Verification** — stateless HMAC-signed 6-digit OTP (`/api/auth/send-otp`, `/api/auth/verify-otp`) via SMTP/Resend with automatic fallback to Firebase built-in email verification (`sendEmailVerification`); Google Sign-In verifies via Firebase Email Link (`sendSignInLinkToEmail`).
+- **Guest Demo Limits** — interactive demo caps AI chat at **3 messages** (`DEMO_AI_LIMIT = 3`), gates lab uploads and all **Clinical care** booking/management actions (Specialists, Lab trends, Vaccinations, Medical Vault downloads/shares/removals, Family, Wearables), and prompts users to sign in for full access.
+
+### 6. 14-Day Account Deletion Recovery & Multi-Admin Stealth Console
+- **14-Day Deletion Recovery ([AdminConsole.jsx](frontend/src/components/AdminConsole.jsx), [schema.sql](supabase/schema.sql))** — members can delete their account with a 14-day recoverable cooldown lock screen; expired records automatically purge PII (`/api/cron/purge-deleted-accounts`).
+- **Multi-Admin Stealth Console** — hidden at `VITE_ADMIN_PATH` (zero public UI links), protected by `ADMIN_EMAILS` + Supabase `hc_admins` allowlist and rate-limited server `ADMIN_PASSKEY`, with in-panel management to add or remove additional admin emails (`/api/admin/admins`, `/api/admin/admins/remove`).
 
 ---
 
@@ -20,28 +46,34 @@ Personal health tracking, multimodal Gemini clinical guidance, live browser tele
 ```text
 HealthCatch-AI/
 ├── backend/                     # Vercel Service: backend (FastAPI)
-│   ├── main.py                  # Chat, triage, metrics, stateless OTP, Supabase governance & Admin APIs
+│   ├── main.py                  # Chat, triage, metrics, lab OCR, vault sharing, email guard, OTP, Supabase & Admin APIs
 │   ├── requirements.txt
 │   └── .env.example             # Complete backend secret env template
 ├── frontend/                    # Vercel Service: frontend (Vite + React)
+│   ├── public/
+│   │   ├── manifest.webmanifest # Installable PWA manifest
+│   │   └── sw.js                # Service worker for offline app shell caching
 │   ├── src/
 │   │   ├── components/
-│   │   │   ├── AdminConsole.jsx     # Lazy-loaded stealth operations ledger & inspector
-│   │   │   ├── AiAssistantPanel.jsx # Shared top-positioned AI chat widget & full chat view
-│   │   │   ├── DashboardApp.jsx     # Workspace UI (15 sections + top AI bot + 14d deletion)
-│   │   │   ├── LandingPage.jsx      # Landing page with top AI bot, DOB/OTP/Google link gate
+│   │   │   ├── AdminConsole.jsx     # Lazy-loaded stealth operations ledger, multi-admin manager & inspector
+│   │   │   ├── AiAssistantPanel.jsx # Top-positioned AI chat widget with per-mode sessions & demo limit
+│   │   │   ├── CareHubViews.jsx     # Lab trends, vaccinations, family, wearables, adherence & shared vault viewer
+│   │   │   ├── DashboardApp.jsx     # Workspace UI (19 nav sections, QR passport, Medical Vault & 14d deletion)
+│   │   │   ├── LandingPage.jsx      # Landing page with top AI bot, DOB/profile gate & OTP/Google link auth
 │   │   │   ├── Modals.jsx           # Telehealth video room, Vault preview/upload, booking, SOS
 │   │   │   └── ui.jsx               # Design system components & 7-day SVG activity chart
 │   │   ├── utils/
-│   │   │   ├── api.js           # Backend API client (chat, OTP, Supabase account & admin calls)
-│   │   │   ├── storage.js       # Per-UID local persistence, profile hydration, CSV/file helpers
+│   │   │   ├── api.js           # Backend API client (chat, labs, vault share, OTP, Supabase account & admin calls)
+│   │   │   ├── mvp.js           # Biomarkers, screenings, wearables, calendar (.ics/Google/Outlook) & adherence helpers
+│   │   │   ├── qr.js            # Scannable QR Health Passport token encoder/decoder
+│   │   │   ├── storage.js       # Per-UID local persistence, demo usage limits, profile hydration & CSV helpers
 │   │   │   └── toast.js
-│   │   ├── App.jsx              # Verification gate, 14d recovery lock screen, stealth admin route
+│   │   ├── App.jsx              # Verification gate, 14d recovery lock screen, shared passport/doc routes & admin route
 │   │   └── firebase.js          # Sanitized Firebase initialization
 │   ├── .env.example             # Complete frontend env template
 │   └── vite.config.js           # Proxies /api to http://127.0.0.1:8000 in local dev
 ├── supabase/
-│   └── schema.sql               # Postgres schema & strict RLS for public.hc_accounts
+│   └── schema.sql               # Postgres schema & strict RLS for public.hc_accounts and public.hc_admins
 ├── vercel.json                  # Vercel Services routing (/api/* -> backend, /* -> frontend)
 └── README.md
 ```
@@ -108,7 +140,7 @@ Copy [backend/.env.example](backend/.env.example) to `backend/.env` and [fronten
 1. In **Vercel Integrations**, connect **Supabase** to your project (or grab `SUPABASE_URL` & `SUPABASE_SERVICE_ROLE_KEY` from **Supabase Dashboard → Project Settings → API**).
 2. Open **Supabase Dashboard → SQL Editor → New query**.
 3. Copy everything from [supabase/schema.sql](supabase/schema.sql) and click **Run**.
-4. Verify `public.hc_accounts` appears under **Table Editor** with RLS enabled (no public policies).
+4. Verify `public.hc_accounts` and `public.hc_admins` appear under **Table Editor** with RLS enabled (no public policies).
 
 ### Step 2: Firebase Authentication Setup (Fixes `auth/unauthorized-domain`)
 1. In **Firebase Console → Build → Authentication → Sign-in method**:
@@ -204,7 +236,8 @@ Before unlocking the Admin Console, make sure the following are set in `backend/
    - Brute-force protection locks out an IP for **15 minutes** (`HTTP 429`) after **5 failed unlock attempts**.
 
 ### 3. Admin Capabilities & 14-Day Account Deletion
-- **Account Ledger & Inspector:** Search by name, email, phone, or UID; filter by status (`All`, `Active`, `14d cooldown`, `Suspended`, `Purged`); sort by recent activity, soonest purge, or name; inspect DOB, age, gender, phone, auth provider, verification state, and purge date.
+- **Account Ledger & Inspector:** Search by name, email, phone, or UID; filter by status (`All`, `Active`, `14d cooldown`, `Suspended`, `Purged`); sort by recent activity, soonest purge, or name; inspect DOB, age, gender, blood group, phone, auth provider, verification state, and purge date.
+- **Multiple Admin Emails:** Bootstrap admins via comma-separated `ADMIN_EMAILS`, and add or remove additional admin emails dynamically from inside the Admin Console (`public.hc_admins` in Supabase).
 - **Moderation & Lifecycle Actions:** Mark accounts verified, suspend or restore access, trigger a 14-day deletion cooldown, sweep expired cooldowns (`Sweep expired (14d+)`), or permanently purge PII (`Purge account data`).
 - **CSV Export & Audit Log:** Export filtered account rows to CSV and review actions taken during the active admin session.
 - **Member Self-Service Deletion Recovery:** Any signed-in member requesting deletion from **Settings → Account deletion** (confirming `DELETE`) enters a 14-day lock screen showing days remaining and a **Recover my account** button. After 14 days, the record is automatically scrubbed and marked `purged`.

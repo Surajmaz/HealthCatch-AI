@@ -2877,7 +2877,7 @@ export default function DashboardApp({
                     })}
                   </div>
 
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 16 }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))', gap: 16 }}>
                     {vaultDocuments
                       .filter(
                         (d) =>
@@ -2885,7 +2885,7 @@ export default function DashboardApp({
                           (!vaultSearch || d.name.toLowerCase().includes(vaultSearch.toLowerCase()))
                       )
                       .map((doc) => (
-                        <Card key={doc.id} style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 12 }}>
+                        <Card key={doc.id} style={{ minWidth: 0, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 12 }}>
                           <div>
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
                               <FileText size={18} strokeWidth={1.5} style={{ color: 'var(--text-muted)' }} />
@@ -2902,11 +2902,11 @@ export default function DashboardApp({
                             )}
                           </div>
 
-                          <div style={{ display: 'flex', gap: 8 }}>
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
                             <button
                               type="button"
                               onClick={() => setPreviewDocument(doc)}
-                              style={{ ...btnSecondary, flex: isGuest ? 1 : undefined, height: 32, padding: '0 10px', fontSize: 12 }}
+                              style={{ ...btnSecondary, width: '100%', height: 32, padding: '0 10px', fontSize: 12 }}
                             >
                               <Eye size={14} strokeWidth={1.5} />
                               <span>Preview</span>
@@ -2915,7 +2915,7 @@ export default function DashboardApp({
                               <button
                                 type="button"
                                 onClick={() => handleRequireSignIn('downloading or managing Medical Vault records')}
-                                style={{ ...btnSecondary, height: 32, padding: '0 10px', fontSize: 12, opacity: 0.65 }}
+                                style={{ ...btnSecondary, width: '100%', height: 32, padding: '0 10px', fontSize: 12, opacity: 0.65 }}
                               >
                                 <Lock size={13} strokeWidth={1.6} />
                                 <span>View only</span>
@@ -2926,7 +2926,7 @@ export default function DashboardApp({
                                   type="button"
                                   onClick={() => setShareModalDoc(doc)}
                                   title="Create expiring share link"
-                                  style={{ ...btnSecondary, height: 32, padding: '0 10px', fontSize: 12 }}
+                                  style={{ ...btnSecondary, width: '100%', height: 32, padding: '0 10px', fontSize: 12 }}
                                 >
                                   <Link2 size={14} strokeWidth={1.5} />
                                   <span>Share</span>
@@ -2934,7 +2934,7 @@ export default function DashboardApp({
                                 <button
                                   type="button"
                                   onClick={() => handleDownloadDocument(doc)}
-                                  style={{ ...btnSecondary, flex: 1, height: 32, fontSize: 12 }}
+                                  style={{ ...btnSecondary, width: '100%', height: 32, padding: '0 10px', fontSize: 12 }}
                                 >
                                   <Download size={14} strokeWidth={1.5} />
                                   <span>Download</span>
@@ -2945,9 +2945,10 @@ export default function DashboardApp({
                                     setVaultDocuments((prev) => prev.filter((d) => d.id !== doc.id));
                                     toast(`Removed ${doc.name}`);
                                   }}
-                                  style={{ ...btnSecondary, height: 32, padding: '0 10px', color: 'var(--negative)', borderColor: 'var(--border-hairline)' }}
+                                  style={{ ...btnSecondary, width: '100%', height: 32, padding: '0 10px', fontSize: 12, color: 'var(--negative)', borderColor: 'var(--border-hairline)' }}
                                 >
-                                  Remove
+                                  <Trash2 size={13} strokeWidth={1.5} />
+                                  <span>Remove</span>
                                 </button>
                               </>
                             )}
