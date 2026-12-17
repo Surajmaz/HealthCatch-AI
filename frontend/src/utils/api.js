@@ -428,3 +428,87 @@ export async function removeAdminEmail(idToken, adminToken, email) {
   }
   return data;
 }
+
+// ── Lab Report OCR & Secure Vault Sharing APIs ───────────────────────────
+export async function extractLabReport(idToken, file) {
+  const form = new FormData();
+  form.append('file', file);
+  const res = await fetch(apiUrl('/api/labs/extract'), {
+    method: 'POST',
+    headers: idToken ? { Authorization: `Bearer ${idToken}` } : {},
+    body: form,
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok) {
+    throw new Error(data.detail || 'Could not extract lab values.');
+  }
+  return data;
+}
+
+export async function createVaultShareLink(idToken, { doc, ttl = '24h', pin = '', recipientLabel = '' }) {
+  const form = new FormData();
+  form.append('doc_name', doc?.name || 'Medical Record');
+  form.append('doc_category', doc?.category || 'Record');
+  form.append('doc_date', doc?.date || '');
+  form.append('doc_size', doc?.size || '');
+  form.append('doc_summary', doc?.summary || '');
+  form.append('doc_content', doc?.content || '');
+  form.append('ttl', ttl);
+  form.append('pin', pin);
+  form.append('recipient_label', recipientLabel);
+
+  const res = await fetch(apiUrl('/api/vault/share'), {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${idToken}` },
+    body: form,
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok) {
+    throw new Error(data.detail || 'Could not create share link.');
+  }
+  return data;
+}
+
+export async function accessVaultShareLink(token, pin = '', viewerNote = '') {
+  const form = new FormData();
+  form.append('token', token);
+  form.append('pin', pin);
+  form.append('viewer_note', viewerNote);
+  const res = await fetch(apiUrl('/api/vault/share/access'), {
+    method: 'POST',
+    body: form,
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok) {
+    const err = new Error(data.detail || 'Unable to access shared document.');
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+export async function revokeVaultShareLink(idToken, shareId) {
+  const form = new FormData();
+  form.append('share_id', shareId);
+  const res = await fetch(apiUrl('/api/vault/share/revoke'), {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${idToken}` },
+    body: form,
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok) {
+    throw new Error(data.detail || 'Could not revoke share link.');
+  }
+  return data;
+}
+
+export async function fetchVaultShareAudit(idToken, shareId) {
+  const res = await fetch(apiUrl(`/api/vault/share/${encodeURIComponent(shareId)}/audit`), {
+    headers: { Authorization: `Bearer ${idToken}` },
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok) {
+    throw new Error(data.detail || 'Could not fetch audit log.');
+  }
+  return data;
+}

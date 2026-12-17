@@ -43,6 +43,7 @@ import {
   calculateAgeFromDob,
 } from './utils/storage';
 import { parsePassportShareToken } from './utils/qr';
+import { SharedDocumentViewer } from './components/CareHubViews';
 import { toast } from './utils/toast';
 
 const DashboardApp = lazy(() => import('./components/DashboardApp'));
@@ -139,6 +140,10 @@ function App() {
   const [sharedPassport, setSharedPassport] = useState(() =>
     typeof window !== 'undefined' ? parsePassportShareToken(window.location.search) : null
   );
+  const [sharedDocToken, setSharedDocToken] = useState(() => {
+    if (typeof window === 'undefined') return '';
+    return new URLSearchParams(window.location.search).get('share') || '';
+  });
   const [emailLinkNeedsEmail, setEmailLinkNeedsEmail] = useState(() => {
     if (!auth || typeof window === 'undefined') return false;
     return isSignInWithEmailLink(auth, window.location.href) && !readPendingEmailLink()?.email;
@@ -149,6 +154,7 @@ function App() {
     const syncUrlViews = () => {
       setIsAdminView(isCurrentRouteAdmin());
       setSharedPassport(parsePassportShareToken(window.location.search));
+      setSharedDocToken(new URLSearchParams(window.location.search).get('share') || '');
     };
     window.addEventListener('popstate', syncUrlViews);
     window.addEventListener('hashchange', syncUrlViews);
@@ -492,6 +498,24 @@ function App() {
   };
 
   const renderActiveShell = () => {
+  if (sharedDocToken) {
+    return (
+      <>
+        <Analytics />
+        <ToastHost />
+        <SharedDocumentViewer
+          token={sharedDocToken}
+          onExit={() => {
+            setSharedDocToken('');
+            if (typeof window !== 'undefined') {
+              window.history.replaceState({}, '', window.location.pathname || '/');
+            }
+          }}
+        />
+      </>
+    );
+  }
+
   if (sharedPassport) {
     const telDigits = (sharedPassport.emergencyContact || '').replace(/[^\d+]/g, '');
     return (

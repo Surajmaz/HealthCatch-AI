@@ -2138,3 +2138,332 @@ async def cron_purge_expired_accounts(request: Request):
         raise HTTPException(status_code=403, detail="Forbidden.")
     count = await asyncio.to_thread(_sweep_expired_deletions_sync)
     return {"ok": True, "purged_count": count}
+
+
+# ── Lab Report OCR Extraction (Gemini Multimodal) ────────────────────────
+_LAB_MARKER_IDS = {
+    "glucose_fasting": ("Fasting Glucose", "mg/dL"),
+    "hba1c": ("HbA1c", "%"),
+    "total_cholesterol": ("Total Cholesterol", "mg/dL"),
+    "ldl": ("LDL Cholesterol", "mg/dL"),
+    "hdl": ("HDL Cholesterol", "mg/dL"),
+    "tsh": ("TSH", "mIU/L"),
+    "hemoglobin": ("Hemoglobin", "g/dL"),
+    "wbc": ("WBC Count", "10^3/µL"),
+    "vitamin_d": ("Vitamin D (25-OH)", "ng/mL"),
+}
+
+
+@app.post("/api/labs/extract")
+@app.post("/labs/extract")
+async def extract_lab_report(
+    request: Request,
+    file: UploadFile = File(...),
+):
+    """Extracts structured lab markers from an uploaded report PDF or image via Gemini."""
+    await _require_firebase_user(request)
+    if not file or not file.filename:
+        raise HTTPException(status_code=400, detail="Attach a lab report PDF or image file.")
+
+    allowed_mimes = {"image/jpeg", "image/png", "image/webp", "image/gif", "application/pdf"}
+    mime_type = _resolve_mime_type(file)
+    if mime_type not in allowed_mimes:
+        raise HTTPException(status_code=400, detail="Unsupported file format. Upload a JPG, PNG, WebP, GIF, or PDF.")
+
+    file_bytes = await file.read()
+    if len(file_bytes) > 4 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Uploaded lab report exceeds the 4 MB limit.")
+
+    if not GEMINI_API_KEY:
+        return {
+            "extracted": [],
+            "source": "unavailable",
+            "notice": "Gemini API key is not configured on the server. Enter values manually below.",
+        }
+
+    prompt = (
+        "Extract numeric clinical lab test values from the attached lab report. "
+        "Only map clearly visible results to these exact marker keys: "
+        f"{', '.join(_LAB_MARKER_IDS.keys())}. "
+        "Return strict JSON only: "
+        '{"report_date":"YYYY-MM-DD or empty","readings":[{"marker":"key","value":number,"unit":"string"}]}. '
+        "If no markers are clearly readable, return {\"report_date\":\"\",\"readings\":[]}."
+    )
+    payload = {
+        "contents": [{
+            "role": "user",
+            "parts": [
+                {"text": prompt},
+                {"inline_data": {"mime_type": mime_type, "data": base64.b64encode(file_bytes).decode("utf-8")}},
+            ],
+        }],
+        "generationConfig": {
+            "temperature": 0.1,
+            "maxOutputTokens": 512,
+            "responseMimeType": "application/json",
+        },
+    }
+
+    last_error = None
+    for model_id in MODELS_TO_TRY[:4]:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent"
+        try:
+            resp = await asyncio.to_thread(
+                requests.post,
+                url,
+                headers={"Content-Type": "application/json"},
+                params={"key": GEMINI_API_KEY},
+                json=payload,
+                timeout=12,
+            )
+            if resp.status_code >= 400:
+                last_error = f"HTTP {resp.status_code}"
+                continue
+            data = resp.json()
+            candidates = data.get("candidates") or []
+            if not candidates:
+                continue
+            parts = candidates[0].get("content", {}).get("parts") or []
+            raw_text = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
+            parsed = _parse_ai_json(raw_text)
+            if not parsed:
+                continue
+            report_date = str(parsed.get("report_date") or "").strip()[:10]
+            cleaned = []
+            for item in (parsed.get("readings") or []):
+                if not isinstance(item, dict):
+                    continue
+                marker = str(item.get("marker") or "").strip().lower()
+                if marker not in _LAB_MARKER_IDS:
+                    continue
+                try:
+                    val = float(item.get("value"))
+                except (TypeError, ValueError):
+                    continue
+                if not (0 <= val <= 100000):
+                    continue
+                label, default_unit = _LAB_MARKER_IDS[marker]
+                cleaned.append({
+                    "marker": marker,
+                    "label": label,
+                    "value": round(val, 2),
+                    "unit": str(item.get("unit") or default_unit).strip()[:20],
+                    "date": report_date or _now_utc().strftime("%Y-%m-%d"),
+                })
+            return {
+                "extracted": cleaned,
+                "report_date": report_date,
+                "source": model_id,
+                "disclaimer": "Always verify extracted values against the original lab PDF and review abnormalities with a clinician.",
+            }
+        except Exception as exc:
+            last_error = str(exc)
+            continue
+
+    return {
+        "extracted": [],
+        "source": "fallback",
+        "notice": f"Could not extract markers automatically ({last_error or 'parser unavailable'}). Enter values manually below.",
+    }
+
+
+# ── Secure Time-Limited Vault Document Sharing ───────────────────────────
+VAULT_SHARE_REGISTRY: dict[str, dict] = {}
+VAULT_SHARE_MAX_ENTRIES = 1000
+VAULT_SHARE_TTL_OPTIONS = {
+    "1h": 3600,
+    "24h": 86400,
+    "7d": 7 * 86400,
+}
+
+
+def _hash_share_pin(share_id: str, pin: str) -> str:
+    return hmac.new(
+        OTP_SECRET.encode("utf-8"),
+        f"hc-share:{share_id}:{pin}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+@app.post("/api/vault/share")
+@app.post("/vault/share")
+async def create_vault_share(
+    request: Request,
+    doc_name: str = Form(...),
+    doc_category: str = Form("Record"),
+    doc_date: str = Form(""),
+    doc_size: str = Form(""),
+    doc_summary: str = Form(""),
+    doc_content: str = Form(""),
+    ttl: str = Form("24h"),
+    pin: str = Form(""),
+    recipient_label: str = Form(""),
+):
+    """Creates an HMAC-signed, expiring, optionally PIN-protected vault share link."""
+    caller = await _require_firebase_user(request)
+    clean_name = doc_name.strip()[:120]
+    if not clean_name:
+        raise HTTPException(status_code=400, detail="Document name is required.")
+
+    clean_pin = pin.strip()
+    if clean_pin and not (4 <= len(clean_pin) <= 8 and clean_pin.isdigit()):
+        raise HTTPException(status_code=400, detail="PIN must be 4 to 8 numeric digits (or leave empty).")
+
+    ttl_key = ttl.strip().lower()
+    ttl_seconds = VAULT_SHARE_TTL_OPTIONS.get(ttl_key, 86400)
+    share_id = secrets.token_hex(6)
+    now_ts = int(time.time())
+    expires_at_ts = now_ts + ttl_seconds
+    expires_iso = datetime.fromtimestamp(expires_at_ts, tz=timezone.utc).isoformat()
+
+    token_payload = {
+        "sid": share_id,
+        "owner": caller["uid"],
+        "owner_name": (caller["display_name"] or caller["email"].split("@")[0] or "Member")[:60],
+        "exp": expires_at_ts,
+        "pin_hash": _hash_share_pin(share_id, clean_pin) if clean_pin else "",
+        "rec": recipient_label.strip()[:60],
+        "doc": {
+            "name": clean_name,
+            "category": doc_category.strip()[:40] or "Record",
+            "date": doc_date.strip()[:20],
+            "size": doc_size.strip()[:24],
+            "summary": doc_summary.strip()[:600],
+            "content": doc_content.strip()[:2400],
+        },
+    }
+    signed_token = _sign_otp_payload(token_payload)
+
+    if len(VAULT_SHARE_REGISTRY) >= VAULT_SHARE_MAX_ENTRIES:
+        oldest_key = next(iter(VAULT_SHARE_REGISTRY))
+        VAULT_SHARE_REGISTRY.pop(oldest_key, None)
+
+    VAULT_SHARE_REGISTRY[share_id] = {
+        "share_id": share_id,
+        "owner_uid": caller["uid"],
+        "doc_name": clean_name,
+        "recipient_label": token_payload["rec"],
+        "has_pin": bool(clean_pin),
+        "created_at": _now_utc().isoformat(),
+        "expires_at": expires_iso,
+        "revoked": False,
+        "revoked_at": None,
+        "audit": [],
+    }
+
+    return {
+        "share_id": share_id,
+        "token": signed_token,
+        "has_pin": bool(clean_pin),
+        "expires_at": expires_iso,
+        "ttl": ttl_key if ttl_key in VAULT_SHARE_TTL_OPTIONS else "24h",
+        "recipient_label": token_payload["rec"],
+        "revoked": False,
+        "audit": [],
+    }
+
+
+@app.post("/api/vault/share/access")
+@app.post("/vault/share/access")
+async def access_vault_share(
+    request: Request,
+    token: str = Form(...),
+    pin: str = Form(""),
+    viewer_note: str = Form(""),
+):
+    """Validates signature, expiry, revocation status, and optional PIN before returning shared document."""
+    payload = _verify_otp_token_signature(token.strip())
+    if not payload or not payload.get("sid") or not isinstance(payload.get("doc"), dict):
+        raise HTTPException(status_code=400, detail="Invalid or tampered share link.")
+
+    share_id = str(payload["sid"])
+    if int(time.time()) > int(payload.get("exp", 0)):
+        raise HTTPException(status_code=410, detail="This shared link has expired.")
+
+    record = VAULT_SHARE_REGISTRY.get(share_id)
+    if record and record.get("revoked"):
+        raise HTTPException(status_code=410, detail="This shared link has been revoked by its owner.")
+
+    expected_pin_hash = payload.get("pin_hash") or ""
+    if expected_pin_hash:
+        clean_pin = pin.strip()
+        if not clean_pin:
+            return {
+                "pin_required": True,
+                "share_id": share_id,
+                "doc_name": payload["doc"].get("name", "Shared document"),
+                "owner_name": payload.get("owner_name", "Member"),
+                "expires_at": datetime.fromtimestamp(int(payload["exp"]), tz=timezone.utc).isoformat(),
+            }
+        actual_hash = _hash_share_pin(share_id, clean_pin)
+        if not hmac.compare_digest(actual_hash, expected_pin_hash):
+            if record is not None:
+                record["audit"].append({
+                    "time": _now_utc().isoformat(),
+                    "event": "pin_failed",
+                    "viewer": viewer_note.strip()[:60] or _client_ip(request)[:24],
+                })
+                record["audit"] = record["audit"][-25:]
+            raise HTTPException(status_code=403, detail="Incorrect PIN for this shared document.")
+
+    if record is not None:
+        record["audit"].append({
+            "time": _now_utc().isoformat(),
+            "event": "viewed",
+            "viewer": viewer_note.strip()[:60] or _client_ip(request)[:24],
+        })
+        record["audit"] = record["audit"][-25:]
+
+    return {
+        "pin_required": False,
+        "share_id": share_id,
+        "owner_name": payload.get("owner_name", "Member"),
+        "recipient_label": payload.get("rec", ""),
+        "expires_at": datetime.fromtimestamp(int(payload["exp"]), tz=timezone.utc).isoformat(),
+        "document": payload["doc"],
+    }
+
+
+@app.post("/api/vault/share/revoke")
+@app.post("/vault/share/revoke")
+async def revoke_vault_share(
+    request: Request,
+    share_id: str = Form(...),
+):
+    """Revokes a previously created vault share link for the authenticated owner."""
+    caller = await _require_firebase_user(request)
+    clean_id = share_id.strip()
+    record = VAULT_SHARE_REGISTRY.get(clean_id)
+    if record:
+        if record.get("owner_uid") != caller["uid"]:
+            raise HTTPException(status_code=403, detail="Only the document owner can revoke this link.")
+        record["revoked"] = True
+        record["revoked_at"] = _now_utc().isoformat()
+        return {"revoked": True, "share_id": clean_id, "revoked_at": record["revoked_at"]}
+
+    VAULT_SHARE_REGISTRY[clean_id] = {
+        "share_id": clean_id,
+        "owner_uid": caller["uid"],
+        "revoked": True,
+        "revoked_at": _now_utc().isoformat(),
+        "audit": [],
+    }
+    return {"revoked": True, "share_id": clean_id, "revoked_at": VAULT_SHARE_REGISTRY[clean_id]["revoked_at"]}
+
+
+@app.get("/api/vault/share/{share_id}/audit")
+@app.get("/vault/share/{share_id}/audit")
+async def get_vault_share_audit(share_id: str, request: Request):
+    """Returns access audit events and revocation state for a share link owner."""
+    caller = await _require_firebase_user(request)
+    record = VAULT_SHARE_REGISTRY.get(share_id.strip())
+    if not record:
+        return {"share_id": share_id.strip(), "revoked": False, "audit": []}
+    if record.get("owner_uid") != caller["uid"]:
+        raise HTTPException(status_code=403, detail="Only the document owner can inspect this audit log.")
+    return {
+        "share_id": record["share_id"],
+        "revoked": bool(record.get("revoked")),
+        "revoked_at": record.get("revoked_at"),
+        "audit": record.get("audit", []),
+    }
