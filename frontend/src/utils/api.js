@@ -32,6 +32,30 @@ export async function fetchApiHealth() {
   }
 }
 
+export async function checkAdminRouteMatch(pathname, hash = '') {
+  const normPath = (pathname || '/').replace(/\/+$/, '') || '/';
+  const normHash = (hash || '').trim();
+  if (normPath === '/' && !normHash.startsWith('#/')) {
+    return false;
+  }
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const res = await fetch(apiUrl('/api/admin/route-match'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: normPath, hash: normHash }),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return false;
+    const data = await res.json();
+    return Boolean(data?.matched);
+  } catch {
+    return false;
+  }
+}
+
 export function computeMetricsFallback({ weight, height, age, gender, activity }) {
   const hm = height / 100;
   const bmi = Math.round((weight / (hm * hm)) * 10) / 10;

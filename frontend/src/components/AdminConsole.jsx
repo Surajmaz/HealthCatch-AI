@@ -11,7 +11,7 @@ import {
   signInWithPopup,
   signOut,
 } from 'firebase/auth';
-import { auth, provider } from '../firebase';
+import { auth, provider, ensureFirebaseInitialized } from '../firebase';
 import { BrandMark, Card, GoogleIcon, InputField, SectionHeader, UserAvatar } from './ui';
 import {
   unlockAdminConsole,
@@ -70,6 +70,7 @@ function statusMeta(status) {
 }
 
 export default function AdminConsole({ isDarkMode, setIsDarkMode }) {
+  const [firebaseReady, setFirebaseReady] = useState(() => Boolean(auth));
   const [firebaseUser, setFirebaseUser] = useState(() => auth?.currentUser || null);
   const [emailInput, setEmailInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
@@ -105,17 +106,27 @@ export default function AdminConsole({ isDarkMode, setIsDarkMode }) {
   const [isUpdatingAdmins, setIsUpdatingAdmins] = useState(false);
 
   useEffect(() => {
-    if (!auth) return undefined;
-    const unsub = onAuthStateChanged(auth, (user) => {
-      setFirebaseUser(user || null);
-      if (!user) {
-        setAdminToken('');
-        setSessionExpiresAt(0);
-        setAccounts([]);
-        setAdminRoster([]);
-      }
+    let cancelled = false;
+    let unsub = () => {};
+    ensureFirebaseInitialized().then(() => {
+      if (cancelled) return;
+      setFirebaseReady(Boolean(auth));
+      if (!auth) return;
+      setFirebaseUser(auth.currentUser || null);
+      unsub = onAuthStateChanged(auth, (user) => {
+        setFirebaseUser(user || null);
+        if (!user) {
+          setAdminToken('');
+          setSessionExpiresAt(0);
+          setAccounts([]);
+          setAdminRoster([]);
+        }
+      });
     });
-    return () => unsub();
+    return () => {
+      cancelled = true;
+      unsub();
+    };
   }, []);
 
   useEffect(() => {
@@ -182,7 +193,7 @@ export default function AdminConsole({ isDarkMode, setIsDarkMode }) {
     e.preventDefault();
     if (!auth) {
       setGateError(
-        'Firebase Auth is not configured (VITE_FIREBASE_API_KEY is empty in frontend/.env). Add your Firebase Web SDK keys to frontend/.env and restart Vite.'
+        'Firebase Auth is not configured on the server (add FIREBASE_WEB_API_KEY and Firebase Web SDK keys in backend/.env and restart FastAPI).'
       );
       return;
     }
@@ -214,7 +225,7 @@ export default function AdminConsole({ isDarkMode, setIsDarkMode }) {
 
   const handleAdminGoogleSignIn = async () => {
     if (!auth || !provider) {
-      setGateError('Firebase Auth is not configured (VITE_FIREBASE_API_KEY is empty in frontend/.env). Add your Firebase Web SDK keys to frontend/.env and restart Vite.');
+      setGateError('Firebase Auth is not configured on the server (add Firebase Web SDK keys in backend/.env and restart FastAPI).');
       return;
     }
     setGateError('');
@@ -551,7 +562,7 @@ export default function AdminConsole({ isDarkMode, setIsDarkMode }) {
             Protected by server email allowlist verification, passkey check, and IP brute-force lockout.
           </p>
 
-          {!auth && (
+          {(!firebaseReady || !auth) && (
             <div
               style={{
                 background: 'var(--warning-soft)',
@@ -564,8 +575,10 @@ export default function AdminConsole({ isDarkMode, setIsDarkMode }) {
                 lineHeight: 1.5,
               }}
             >
-              <strong>Firebase setup required:</strong> Add your <span className="mono">VITE_FIREBASE_*</span> keys in{' '}
-              <span className="mono">frontend/.env</span> and restart Vite so Step 1 email or Google sign-in can verify your admin identity.
+              <strong>Backend Firebase config required:</strong> Ensure Firebase Web config keys (
+              <span className="mono">FIREBASE_WEB_API_KEY</span>, <span className="mono">FIREBASE_AUTH_DOMAIN</span>,{' '}
+              <span className="mono">FIREBASE_PROJECT_ID</span>, etc.) are configured in{' '}
+              <span className="mono">backend/.env</span> and the backend API is running so Step 1 can verify your admin identity.
             </div>
           )}
 

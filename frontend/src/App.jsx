@@ -21,13 +21,14 @@ import {
   ArrowLeft,
 } from 'lucide-react';
 import { Analytics } from '@vercel/analytics/react';
-import { auth } from './firebase';
+import { auth, ensureFirebaseInitialized } from './firebase';
 import { BrandMark, ToastHost } from './components/ui';
 import LandingPage from './components/LandingPage';
 import {
   syncMemberAccount,
   fetchMemberAccountStatus,
   recoverMemberAccount,
+  checkAdminRouteMatch,
 } from './utils/api';
 import {
   readStoredSignupProfile,
@@ -49,21 +50,10 @@ import { toast } from './utils/toast';
 const DashboardApp = lazy(() => import('./components/DashboardApp'));
 const AdminConsole = lazy(() => import('./components/AdminConsole'));
 
-function resolveAdminRoutePath() {
-  const raw = typeof import.meta.env.VITE_ADMIN_PATH === 'string'
-    ? import.meta.env.VITE_ADMIN_PATH.trim().replace(/^["']|["']$/g, '')
-    : '';
-  const path = raw || '/__hc-ops-vault';
-  return path.startsWith('/') ? path : `/${path}`;
-}
-
-const ADMIN_ROUTE_PATH = resolveAdminRoutePath();
-
-function isCurrentRouteAdmin() {
+function hasNonRootRoute() {
   if (typeof window === 'undefined') return false;
   const pathname = window.location.pathname.replace(/\/+$/, '') || '/';
-  const normalizedAdmin = ADMIN_ROUTE_PATH.replace(/\/+$/, '');
-  return pathname === normalizedAdmin || window.location.hash === `#${normalizedAdmin}`;
+  return pathname !== '/' || window.location.hash.startsWith('#/');
 }
 
 function isGoogleProviderUser(user) {
@@ -131,12 +121,13 @@ function App() {
     }
     return true;
   });
-  const [isAuthReady, setIsAuthReady] = useState(() => !auth);
+  const [isAuthReady, setIsAuthReady] = useState(false);
   const [pendingVerification, setPendingVerification] = useState(null);
   const [accountLock, setAccountLock] = useState(null);
   const [isRecoveringAccount, setIsRecoveringAccount] = useState(false);
   const [landingAuthFocus, setLandingAuthFocus] = useState(null);
-  const [isAdminView, setIsAdminView] = useState(() => isCurrentRouteAdmin());
+  const [isAdminView, setIsAdminView] = useState(false);
+  const [isRouteChecking, setIsRouteChecking] = useState(() => hasNonRootRoute());
   const [sharedPassport, setSharedPassport] = useState(() =>
     typeof window !== 'undefined' ? parsePassportShareToken(window.location.search) : null
   );
@@ -144,21 +135,32 @@ function App() {
     if (typeof window === 'undefined') return '';
     return new URLSearchParams(window.location.search).get('share') || '';
   });
-  const [emailLinkNeedsEmail, setEmailLinkNeedsEmail] = useState(() => {
-    if (!auth || typeof window === 'undefined') return false;
-    return isSignInWithEmailLink(auth, window.location.href) && !readPendingEmailLink()?.email;
-  });
+  const [emailLinkNeedsEmail, setEmailLinkNeedsEmail] = useState(false);
   const [emailLinkError, setEmailLinkError] = useState('');
 
   useEffect(() => {
-    const syncUrlViews = () => {
-      setIsAdminView(isCurrentRouteAdmin());
-      setSharedPassport(parsePassportShareToken(window.location.search));
-      setSharedDocToken(new URLSearchParams(window.location.search).get('share') || '');
+    let cancelled = false;
+    const syncUrlViews = async () => {
+      if (!cancelled) {
+        setSharedPassport(parsePassportShareToken(window.location.search));
+        setSharedDocToken(new URLSearchParams(window.location.search).get('share') || '');
+      }
+      if (hasNonRootRoute()) {
+        const matched = await checkAdminRouteMatch(window.location.pathname, window.location.hash);
+        if (!cancelled) {
+          setIsAdminView(matched);
+          setIsRouteChecking(false);
+        }
+      } else if (!cancelled) {
+        setIsAdminView(false);
+        setIsRouteChecking(false);
+      }
     };
+    void syncUrlViews();
     window.addEventListener('popstate', syncUrlViews);
     window.addEventListener('hashchange', syncUrlViews);
     return () => {
+      cancelled = true;
       window.removeEventListener('popstate', syncUrlViews);
       window.removeEventListener('hashchange', syncUrlViews);
     };
@@ -325,124 +327,141 @@ function App() {
   };
 
   useEffect(() => {
-    if (!auth) return undefined;
+    let cancelled = false;
+    let unsubscribe = () => {};
 
-    if (isSignInWithEmailLink(auth, window.location.href)) {
-      const pendingLink = readPendingEmailLink();
-      if (pendingLink?.email || auth.currentUser?.email) {
-        void Promise.resolve().then(() => completeGoogleEmailLink());
+    ensureFirebaseInitialized().then(() => {
+      if (cancelled) return;
+      if (!auth) {
+        setIsAuthReady(true);
+        return;
       }
-    }
 
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      if (user) {
-        let serverState;
-        try {
-          const idToken = await user.getIdToken();
-          serverState = await fetchMemberAccountStatus(idToken);
-        } catch {
-          serverState = null;
+      if (isSignInWithEmailLink(auth, window.location.href)) {
+        const pendingLink = readPendingEmailLink();
+        if (pendingLink?.email || auth.currentUser?.email) {
+          void Promise.resolve().then(() => completeGoogleEmailLink());
+        } else {
+          setEmailLinkNeedsEmail(true);
         }
+      }
 
-        const serverAcc = serverState?.account || null;
-        if (serverAcc) {
-          saveUserProfile(user.uid, {
-            fullName: serverAcc.full_name,
-            phone: serverAcc.phone,
-            dob: serverAcc.dob,
-            age: serverAcc.age,
-            gender: serverAcc.gender,
-            bloodGroup: serverAcc.blood_group,
-            email: serverAcc.email || user.email,
-          });
-          if (serverAcc.verified && !readVerificationState(user.uid)?.verified) {
+      unsubscribe = onAuthStateChanged(auth, async (user) => {
+        if (user) {
+          let serverState;
+          try {
+            const idToken = await user.getIdToken();
+            serverState = await fetchMemberAccountStatus(idToken);
+          } catch {
+            serverState = null;
+          }
+
+          const serverAcc = serverState?.account || null;
+          if (serverAcc) {
+            saveUserProfile(user.uid, {
+              fullName: serverAcc.full_name,
+              phone: serverAcc.phone,
+              dob: serverAcc.dob,
+              age: serverAcc.age,
+              gender: serverAcc.gender,
+              bloodGroup: serverAcc.blood_group,
+              email: serverAcc.email || user.email,
+            });
+            if (serverAcc.verified && !readVerificationState(user.uid)?.verified) {
+              saveVerificationState(user.uid, {
+                verified: true,
+                method: serverAcc.verified_method || 'supabase',
+                email: user.email,
+                verifiedAt: Date.now(),
+              });
+            }
+          }
+
+          const isGoogle = isGoogleProviderUser(user);
+          if (!isGoogle && user.emailVerified && !readVerificationState(user.uid)?.verified) {
             saveVerificationState(user.uid, {
               verified: true,
-              method: serverAcc.verified_method || 'supabase',
+              method: 'firebase_email',
               email: user.email,
               verifiedAt: Date.now(),
             });
           }
-        }
 
-        const isGoogle = isGoogleProviderUser(user);
-        if (!isGoogle && user.emailVerified && !readVerificationState(user.uid)?.verified) {
-          saveVerificationState(user.uid, {
-            verified: true,
-            method: 'firebase_email',
-            email: user.email,
-            verifiedAt: Date.now(),
-          });
-        }
+          const memberSummary = buildMemberSession(user);
+          const lock = evaluateGovernanceLock(
+            user.uid,
+            serverState,
+            user.email || memberSummary.email,
+            memberSummary.displayName
+          );
+          if (lock) {
+            setIsLoggedIn(false);
+            setUserSession(null);
+            setPendingVerification(null);
+            setAccountLock(lock);
+            setIsAuthReady(true);
+            return;
+          }
 
-        const memberSummary = buildMemberSession(user);
-        const lock = evaluateGovernanceLock(
-          user.uid,
-          serverState,
-          user.email || memberSummary.email,
-          memberSummary.displayName
-        );
-        if (lock) {
-          setIsLoggedIn(false);
-          setUserSession(null);
-          setPendingVerification(null);
-          setAccountLock(lock);
-          setIsAuthReady(true);
-          return;
-        }
-
-        setAccountLock(null);
-        const verification = readVerificationState(user.uid);
-        if (isGoogle && !hasCompletePersonalInfo(memberSummary)) {
-          setIsLoggedIn(false);
-          setUserSession(null);
-          setPendingVerification({
-            uid: user.uid,
-            email: user.email || memberSummary.email,
-            displayName: memberSummary.displayName,
-            photoURL: memberSummary.photoURL,
-            dob: memberSummary.dob,
-            age: memberSummary.age,
-            phone: memberSummary.phone,
-            gender: memberSummary.gender,
-            bloodGroup: memberSummary.bloodGroup,
-            mode: 'google_profile',
-            alreadyVerified: verification?.verified === true,
-          });
-        } else if (verification?.verified === true) {
-          setPendingVerification(null);
-          setUserSession((prev) => buildMemberSession(user, prev?.uid === user.uid ? prev : {}));
-          setIsLoggedIn(true);
+          setAccountLock(null);
+          const verification = readVerificationState(user.uid);
+          if (isGoogle && !hasCompletePersonalInfo(memberSummary)) {
+            setIsLoggedIn(false);
+            setUserSession(null);
+            setPendingVerification({
+              uid: user.uid,
+              email: user.email || memberSummary.email,
+              displayName: memberSummary.displayName,
+              photoURL: memberSummary.photoURL,
+              dob: memberSummary.dob,
+              age: memberSummary.age,
+              phone: memberSummary.phone,
+              gender: memberSummary.gender,
+              bloodGroup: memberSummary.bloodGroup,
+              mode: 'google_profile',
+              alreadyVerified: verification?.verified === true,
+            });
+          } else if (verification?.verified === true) {
+            setPendingVerification(null);
+            setUserSession((prev) => buildMemberSession(user, prev?.uid === user.uid ? prev : {}));
+            setIsLoggedIn(true);
+          } else {
+            const mode = isGoogle ? 'google_link' : 'email_otp';
+            setIsLoggedIn(false);
+            setUserSession(null);
+            setPendingVerification({
+              uid: user.uid,
+              email: user.email || memberSummary.email,
+              displayName: memberSummary.displayName,
+              photoURL: memberSummary.photoURL,
+              dob: memberSummary.dob,
+              age: memberSummary.age,
+              phone: memberSummary.phone,
+              gender: memberSummary.gender,
+              bloodGroup: memberSummary.bloodGroup,
+              mode,
+              alreadyVerified: false,
+            });
+          }
         } else {
-          const mode = isGoogle ? 'google_link' : 'email_otp';
-          setIsLoggedIn(false);
-          setUserSession(null);
-          setPendingVerification({
-            uid: user.uid,
-            email: user.email || memberSummary.email,
-            displayName: memberSummary.displayName,
-            photoURL: memberSummary.photoURL,
-            dob: memberSummary.dob,
-            age: memberSummary.age,
-            phone: memberSummary.phone,
-            gender: memberSummary.gender,
-            bloodGroup: memberSummary.bloodGroup,
-            mode,
-            alreadyVerified: false,
+          setAccountLock(null);
+          setPendingVerification(null);
+          setUserSession((prev) => {
+            if (prev?.isGuest) return prev;
+            setIsLoggedIn(false);
+            return null;
           });
         }
-      } else {
-        setAccountLock(null);
-        setPendingVerification(null);
-        setUserSession((prev) => {
-          if (prev?.isGuest) return prev;
-          setIsLoggedIn(false);
-          return null;
-        });
-      }
-      setIsAuthReady(true);
+        if (!cancelled) {
+          setIsAuthReady(true);
+        }
+      });
     });
-    return () => unsubscribe();
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
   }, [completeGoogleEmailLink, evaluateGovernanceLock]);
 
   const handleRecoverFromLock = async () => {
@@ -776,6 +795,14 @@ function App() {
           </div>
         </div>
       </>
+    );
+  }
+
+  if (isRouteChecking) {
+    return (
+      <div style={{ position: 'fixed', inset: 0, display: 'grid', placeItems: 'center', background: 'var(--bg-page)', color: 'var(--accent)' }}>
+        <Loader2 size={28} strokeWidth={1.5} className="hc-spin" />
+      </div>
     );
   }
 

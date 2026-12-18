@@ -37,7 +37,7 @@ Personal health tracking, multimodal Gemini clinical guidance, per-mode persiste
 
 ### 6. 14-Day Account Deletion Recovery & Multi-Admin Stealth Console
 - **14-Day Deletion Recovery ([AdminConsole.jsx](frontend/src/components/AdminConsole.jsx), [schema.sql](supabase/schema.sql))** — members can delete their account with a 14-day recoverable cooldown lock screen; expired records automatically purge PII (`/api/cron/purge-deleted-accounts`).
-- **Multi-Admin Stealth Console** — hidden at `VITE_ADMIN_PATH` (zero public UI links), protected by `ADMIN_EMAILS` + Supabase `hc_admins` allowlist and rate-limited server `ADMIN_PASSKEY`, with in-panel management to add or remove additional admin emails (`/api/admin/admins`, `/api/admin/admins/remove`).
+- **Multi-Admin Stealth Console** — hidden at `ADMIN_PATH` configured exclusively in `backend/.env` (`POST /api/admin/route-match`, zero public UI links and never compiled into frontend JS), protected by `ADMIN_EMAILS` + Supabase `hc_admins` allowlist and rate-limited server `ADMIN_PASSKEY`, with in-panel management to add or remove additional admin emails (`/api/admin/admins`, `/api/admin/admins/remove`).
 
 ---
 
@@ -68,9 +68,9 @@ HealthCatch-AI/
 │   │   │   ├── qr.js            # Scannable QR Health Passport token encoder/decoder
 │   │   │   ├── storage.js       # Per-UID local persistence, demo usage limits, profile hydration & CSV helpers
 │   │   │   └── toast.js
-│   │   ├── App.jsx              # Verification gate, 14d recovery lock screen, shared passport/doc routes & admin route
-│   │   └── firebase.js          # Sanitized Firebase initialization
-│   ├── .env.example             # Complete frontend env template
+│   │   ├── App.jsx              # Verification gate, 14d recovery lock screen, shared passport/doc routes & server-checked admin route
+│   │   └── firebase.js          # Runtime Firebase initialization loaded cleanly from backend /api/client-config
+│   ├── .env.example             # Optional external API origin note (no secrets or Firebase keys needed in frontend)
 │   └── vite.config.js           # Proxies /api to http://127.0.0.1:8000 in local dev
 ├── supabase/
 │   └── schema.sql               # Postgres schema & strict RLS for public.hc_accounts and public.hc_admins
@@ -82,9 +82,9 @@ HealthCatch-AI/
 
 ## Complete Environment Variables Reference
 
-Copy [backend/.env.example](backend/.env.example) to `backend/.env` and [frontend/.env.example](frontend/.env.example) to `frontend/.env` for local runs, or add them in [Vercel Dashboard → Project Settings → Environment Variables](https://vercel.com/dashboard).
+Copy [backend/.env.example](backend/.env.example) to `backend/.env` for local runs, or add them in [Vercel Dashboard → Project Settings → Environment Variables](https://vercel.com/dashboard). All configuration — including secrets, Firebase Web SDK keys, and `ADMIN_PATH` — lives exclusively in `backend/.env` (no `.env` file is required in `frontend/`).
 
-> **Vercel Visibility Rule:** Vercel blocks `VITE_*` variables from using `Visibility: Secret`. Add all `VITE_*` frontend variables with **`Visibility: Config`** and all backend keys with **`Visibility: Secret`**.
+> **Security Model:** All server secrets (`GEMINI_API_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `OTP_SECRET`, `ADMIN_PASSKEY`, `SMTP_PASS`, etc.) and `ADMIN_PATH` stay strictly on the backend and are never exposed to the browser or bundled into JS assets. Firebase Web SDK keys (`FIREBASE_WEB_API_KEY`, `FIREBASE_AUTH_DOMAIN`, etc.) are stored in `backend/.env`, served to the frontend at runtime via `GET /api/client-config`, and restricted by Firebase Authorized Domains. Set all keys in Vercel with **`Visibility: Secret`** on the backend service.
 
 ### Direct Resource Links for Every Key
 
@@ -92,14 +92,14 @@ Copy [backend/.env.example](backend/.env.example) to `backend/.env` and [fronten
 - **Email OTP — Option A (Recommended on free `.vercel.app` — no custom domain needed): (`SMTP_HOST`, `SMTP_USER`, `SMTP_PASS`)**: [Google Account App Passwords](https://myaccount.google.com/apppasswords) (`smtp.gmail.com`, port `587`) or [Brevo SMTP Keys](https://app.brevo.com/settings/keys/smtp).
 - **Email OTP — Option B (`RESEND_API_KEY`, `RESEND_FROM`)**: [Resend API Keys](https://resend.com/api-keys) · [Resend Verified Domains](https://resend.com/domains) *(Note: Resend's free tier requires verifying a custom domain you own — `.vercel.app` subdomains cannot be verified in Resend; if omitted or rejected, the app automatically falls back to SMTP or Firebase built-in Email Verification)*
 - **Supabase (`SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`)**: [Vercel Supabase Integration](https://vercel.com/integrations/supabase) · [Supabase Project API Settings](https://supabase.com/dashboard/project/_/settings/api) · [Supabase SQL Editor](https://supabase.com/dashboard/project/_/sql/new)
-- **Firebase Auth (`VITE_FIREBASE_*`, `FIREBASE_WEB_API_KEY`)**: [Firebase Console](https://console.firebase.google.com/) (Project Settings → General → Your Web App; Authentication → Sign-in method; Authentication → Settings → Authorized domains)
+- **Firebase Auth (`FIREBASE_WEB_API_KEY`, `FIREBASE_AUTH_DOMAIN`, `FIREBASE_PROJECT_ID`, etc.)**: [Firebase Console](https://console.firebase.google.com/) (Project Settings → General → Your Web App; Authentication → Sign-in method; Authentication → Settings → Authorized domains)
 - **Vercel Hosting & Services Docs**: [Vercel Dashboard](https://vercel.com/dashboard) · [Vercel Services Documentation](https://vercel.com/docs/services)
 - **Random Secret Generation (`OTP_SECRET`, `ADMIN_PASSKEY`, `ADMIN_SECRET`, `CRON_SECRET`)**: Generate locally so secrets never leave your machine:
   ```bash
   python3 -c "import secrets; print(secrets.token_hex(32))"
   ```
 
-### Backend Variables (`Visibility: Secret`)
+### Backend Variables (`backend/.env` / Vercel `Visibility: Secret`)
 
 | Variable | Required | Where to Get It |
 | --- | --- | --- |
@@ -111,26 +111,20 @@ Copy [backend/.env.example](backend/.env.example) to `backend/.env` and [fronten
 | `OTP_SECRET` | Optional | Local `secrets.token_hex(32)` — signs 10-minute stateless OTP tokens |
 | `SUPABASE_URL` | Required for Admin/14d | [Supabase API Settings](https://supabase.com/dashboard/project/_/settings/api) or [Vercel Supabase Integration](https://vercel.com/integrations/supabase) |
 | `SUPABASE_SERVICE_ROLE_KEY` | Required for Admin/14d | [Supabase API Settings (`service_role`)](https://supabase.com/dashboard/project/_/settings/api) |
-| `FIREBASE_WEB_API_KEY` | Recommended | [Firebase Console → Project Settings → Web API Key](https://console.firebase.google.com/) |
+| `FIREBASE_WEB_API_KEY` | Required for Auth | [Firebase Console → Project Settings → Your Web App](https://console.firebase.google.com/) |
+| `FIREBASE_AUTH_DOMAIN` | Required for Auth | Bare domain from Firebase Web SDK config (e.g. `your-app.firebaseapp.com`, no `https://`) |
+| `FIREBASE_PROJECT_ID` | Required for Auth | Same Firebase Web SDK config |
+| `FIREBASE_STORAGE_BUCKET`, `FIREBASE_MESSAGING_SENDER_ID`, `FIREBASE_APP_ID`, `FIREBASE_MEASUREMENT_ID` | Recommended | Same Firebase Web SDK config (served to browser at runtime via `/api/client-config`) |
+| `ADMIN_PATH` | Recommended | Server-only hidden Admin Console route path (default `/__hc-ops-vault`, never exposed in JS bundles) |
 | `ADMIN_EMAILS` | Required for Admin | Comma-separated admin email addresses allowed to unlock Admin Console |
 | `ADMIN_PASSKEY` | Required for Admin | Local random passphrase checked alongside `ADMIN_EMAILS` |
 | `ADMIN_SECRET` | Optional | Local `secrets.token_hex(32)` — signs 30-minute `X-Admin-Session` tokens |
 | `CRON_SECRET` | Optional | Local `secrets.token_hex(32)` — protects `GET /api/cron/purge-deleted-accounts` |
 | `ALLOWED_ORIGINS` | Optional | Comma-separated origins for CORS when hosting frontend/backend separately |
 
-### Frontend Variables (`Visibility: Config`)
+### Frontend Variables (Optional)
 
-| Variable | Required | Where to Get It |
-| --- | --- | --- |
-| `VITE_API_URL` | Leave empty | Leave unset on Vercel & Vite proxy so requests use same-origin `/api/*` |
-| `VITE_FIREBASE_API_KEY` | Required for Auth | [Firebase Console → Project Settings → Your apps](https://console.firebase.google.com/) |
-| `VITE_FIREBASE_AUTH_DOMAIN` | Required for Auth | Same Firebase Web SDK config (bare domain e.g. `your-app.firebaseapp.com`, no `https://`) |
-| `VITE_FIREBASE_PROJECT_ID` | Required for Auth | Same Firebase Web SDK config |
-| `VITE_FIREBASE_STORAGE_BUCKET` | Optional | Same Firebase Web SDK config |
-| `VITE_FIREBASE_MESSAGING_SENDER_ID` | Optional | Same Firebase Web SDK config |
-| `VITE_FIREBASE_APP_ID` | Required for Auth | Same Firebase Web SDK config |
-| `VITE_FIREBASE_MEASUREMENT_ID` | Optional | Same Firebase Web SDK config |
-| `VITE_ADMIN_PATH` | Recommended | Choose your own hidden route path (e.g. `/__ops-7391`, default `/__hc-ops-vault`) |
+No `frontend/.env` is needed. Leave `VITE_API_URL` unset on Vercel and Vite proxy so requests use same-origin `/api/*` (only set `VITE_API_URL` if hosting the FastAPI backend on a separate external domain).
 
 ---
 
@@ -150,11 +144,11 @@ Copy [backend/.env.example](backend/.env.example) to `backend/.env` and [fronten
    - Add your exact production hostname (e.g. `healthcatch-ai.vercel.app`) and any custom domain.
    - Keep `localhost` (add `127.0.0.1` if testing via IP).
    - **Note on `auth/unauthorized-domain`:** Firebase rejects Google popups and email links on ephemeral Vercel preview hostnames (`*-git-*.vercel.app`) unless that exact preview domain is added. Always test auth on your authorized production domain.
-3. Make sure none of your Vercel `VITE_FIREBASE_*` values contain extra quotes or trailing spaces (`VITE_FIREBASE_AUTH_DOMAIN` should be a bare hostname like `my-app.firebaseapp.com`).
+3. Make sure none of your `FIREBASE_*` values in `backend/.env` / Vercel contain extra quotes or trailing spaces (`FIREBASE_AUTH_DOMAIN` should be a bare hostname like `my-app.firebaseapp.com`).
 
 ### Step 3: Deploy on Vercel (Multi-Service Project)
 1. Push this repository to GitHub/GitLab/Bitbucket and import it into Vercel (**Root Directory** = `.`).
-2. Add all Backend (`Secret`) and Frontend (`Config`) variables listed above in **Project Settings → Environment Variables**.
+2. Add all Backend (`Secret`) variables listed above in **Project Settings → Environment Variables** (keeping sensitive keys & `ADMIN_PATH` backend-only).
 3. Deploy and test:
    - Open `https://<your-app>.vercel.app/` (Vite frontend).
    - Open `https://<your-app>.vercel.app/api/health` and verify `"status": "healthy"`, `"api_key_configured": true`, `"otp_email_configured": true`, `"supabase_configured": true`, and `"admin_configured": true`.
@@ -184,9 +178,9 @@ Copy [backend/.env.example](backend/.env.example) to `backend/.env` and [fronten
    ```bash
    cd frontend
    npm install
-   cp -n .env.example .env       # Edit frontend/.env with VITE_FIREBASE_* & VITE_ADMIN_PATH
    npm run dev
    ```
+   *(All keys, Firebase Web config, and `ADMIN_PATH` are loaded from `backend/.env` automatically via Vite's `/api` proxy.)*
 
 3. **Open the App:**
    - Public app & Guest Demo: `http://localhost:5173`
@@ -212,24 +206,24 @@ cd frontend && npm run lint && npm run build
 The Admin Console has **zero links** in the public UI. It is only reachable by navigating directly to your configured hidden route.
 
 ### 1. Required Configuration
-Before unlocking the Admin Console, make sure the following are set in `backend/.env` (or Vercel Environment Variables) and `frontend/.env`:
+Before unlocking the Admin Console, make sure the following are set in `backend/.env` (or Vercel Backend Environment Variables):
 
 - **Supabase (`backend/.env`):**
   - Run [supabase/schema.sql](supabase/schema.sql) once in **Supabase Dashboard → SQL Editor**.
   - Set `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`.
-- **Firebase Auth (`frontend/.env` + `backend/.env`):**
-  - Set `VITE_FIREBASE_*` in `frontend/.env` and `FIREBASE_WEB_API_KEY` in `backend/.env` (locally, `backend/main.py` also falls back to `VITE_FIREBASE_API_KEY` from `frontend/.env`).
+- **Firebase Auth (`backend/.env`):**
+  - Set `FIREBASE_WEB_API_KEY`, `FIREBASE_AUTH_DOMAIN`, `FIREBASE_PROJECT_ID`, `FIREBASE_STORAGE_BUCKET`, `FIREBASE_MESSAGING_SENDER_ID`, `FIREBASE_APP_ID`, and `FIREBASE_MEASUREMENT_ID` in `backend/.env`.
   - Make sure `localhost` / your production domain is added under **Firebase Console → Authentication → Settings → Authorized domains**.
 - **Admin Allowlist & Passkey (`backend/.env`):**
   - `ADMIN_EMAILS=you@gmail.com` (comma-separated list of authorized Firebase account emails).
   - `ADMIN_PASSKEY=<strong-random-passphrase>` (generate one locally with `python3 -c "import secrets; print(secrets.token_hex(24))"`).
-- **Hidden Route Path (`frontend/.env`, optional):**
-  - `VITE_ADMIN_PATH=/__hc-ops-vault` (default is `/__hc-ops-vault`; change to a custom secret path in production).
+- **Hidden Route Path (`backend/.env`, optional):**
+  - `ADMIN_PATH=/__hc-ops-vault` (default is `/__hc-ops-vault`; change to a custom secret path in production — validated server-side and never included in frontend bundles).
 
 ### 2. Opening & Unlocking the Admin Panel
 1. **Navigate directly to the hidden URL:**
    - **Local Dev:** `http://localhost:5173/__hc-ops-vault` (or `http://localhost:5173/#/__hc-ops-vault`)
-   - **Production:** `https://<your-domain>/<your-VITE_ADMIN_PATH>`
+   - **Production:** `https://<your-domain>/<your-ADMIN_PATH>`
 2. **Step 1 — Identity Check:** Sign in with Email/Password or Google using an email included in `ADMIN_EMAILS`.
 3. **Step 2 — Server Passkey:** Enter your `ADMIN_PASSKEY` and click **Unlock account ledger**.
    - Sessions auto-lock after **30 minutes** (live countdown shown in the header).

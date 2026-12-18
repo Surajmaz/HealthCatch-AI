@@ -24,14 +24,22 @@ import requests
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT_DIR = os.path.dirname(BASE_DIR)
 
-# Load local .env files if present without overwriting non-empty platform env vars
+# Load local .env files from backend/.env without overwriting non-empty platform env vars
 _existing_key = os.getenv("GEMINI_API_KEY", "").strip()
 load_dotenv(dotenv_path=os.path.join(BASE_DIR, ".env"), override=not bool(_existing_key))
 load_dotenv(dotenv_path=os.path.join(ROOT_DIR, ".env"), override=False)
-load_dotenv(dotenv_path=os.path.join(ROOT_DIR, "frontend", ".env"), override=False)
 
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip().strip('"').strip("'")
-GEMINI_MODEL_OVERRIDE = os.getenv("GEMINI_MODEL", "").strip().strip('"').strip("'")
+
+def _clean_env(*names: str, default: str = "") -> str:
+    for name in names:
+        raw = os.getenv(name, "").strip().strip('"').strip("'")
+        if raw:
+            return raw
+    return default
+
+
+GEMINI_API_KEY = _clean_env("GEMINI_API_KEY")
+GEMINI_MODEL_OVERRIDE = _clean_env("GEMINI_MODEL")
 
 OTP_SECRET = (
     os.getenv("OTP_SECRET", "").strip()
@@ -54,11 +62,20 @@ SUPABASE_SERVICE_ROLE_KEY = (
     os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
     or os.getenv("SUPABASE_SECRET_KEY", "").strip()
 ).strip('"').strip("'")
-FIREBASE_WEB_API_KEY = (
-    os.getenv("FIREBASE_WEB_API_KEY", "").strip()
-    or os.getenv("FIREBASE_API_KEY", "").strip()
-    or os.getenv("VITE_FIREBASE_API_KEY", "").strip()
-).strip('"').strip("'")
+FIREBASE_WEB_API_KEY = _clean_env("FIREBASE_WEB_API_KEY", "FIREBASE_API_KEY", "VITE_FIREBASE_API_KEY")
+FIREBASE_AUTH_DOMAIN = (
+    _clean_env("FIREBASE_AUTH_DOMAIN", "VITE_FIREBASE_AUTH_DOMAIN")
+    .replace("https://", "")
+    .replace("http://", "")
+    .split("/")[0]
+)
+FIREBASE_PROJECT_ID = _clean_env("FIREBASE_PROJECT_ID", "VITE_FIREBASE_PROJECT_ID")
+FIREBASE_STORAGE_BUCKET = _clean_env("FIREBASE_STORAGE_BUCKET", "VITE_FIREBASE_STORAGE_BUCKET")
+FIREBASE_MESSAGING_SENDER_ID = _clean_env("FIREBASE_MESSAGING_SENDER_ID", "VITE_FIREBASE_MESSAGING_SENDER_ID")
+FIREBASE_APP_ID = _clean_env("FIREBASE_APP_ID", "VITE_FIREBASE_APP_ID")
+FIREBASE_MEASUREMENT_ID = _clean_env("FIREBASE_MEASUREMENT_ID", "VITE_FIREBASE_MEASUREMENT_ID")
+_raw_admin_path = _clean_env("ADMIN_PATH", "VITE_ADMIN_PATH", default="/__hc-ops-vault")
+ADMIN_ROUTE_PATH = (_raw_admin_path if _raw_admin_path.startswith("/") else f"/{_raw_admin_path}").rstrip("/") or "/__hc-ops-vault"
 ADMIN_EMAILS = {
     e.strip().lower() for e in os.getenv("ADMIN_EMAILS", "").split(",") if e.strip()
 }
@@ -318,12 +335,35 @@ async def health_check():
         "api_key_configured": bool(GEMINI_API_KEY),
         "otp_email_configured": bool(RESEND_API_KEY or (SMTP_HOST and SMTP_USER and SMTP_PASS)),
         "supabase_configured": bool(SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY),
+        "firebase_client_configured": bool(FIREBASE_WEB_API_KEY and FIREBASE_AUTH_DOMAIN and FIREBASE_PROJECT_ID),
         "admin_configured": bool(ADMIN_EMAILS and ADMIN_PASSKEY),
         "primary_model": MODELS_TO_TRY[0] if GEMINI_API_KEY else "offline-clinical-advisor",
         "models_available": [*MODELS_TO_TRY, "offline-clinical-advisor"],
         "rate_limiter_active": True,
         "timestamp": time.time(),
     }
+
+
+@app.get("/api/client-config")
+@app.get("/client-config")
+async def get_public_client_config():
+    """Returns non-secret Firebase Web SDK client configuration stored in backend env."""
+    firebase_cfg = {
+        "apiKey": FIREBASE_WEB_API_KEY,
+        "authDomain": FIREBASE_AUTH_DOMAIN,
+        "projectId": FIREBASE_PROJECT_ID,
+        "storageBucket": FIREBASE_STORAGE_BUCKET,
+        "messagingSenderId": FIREBASE_MESSAGING_SENDER_ID,
+        "appId": FIREBASE_APP_ID,
+        "measurementId": FIREBASE_MEASUREMENT_ID,
+    }
+    return JSONResponse(
+        content={
+            "configured": bool(FIREBASE_WEB_API_KEY and FIREBASE_PROJECT_ID),
+            "firebase": firebase_cfg if FIREBASE_WEB_API_KEY else None,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.get("/api/emergency-hotlines")
@@ -1891,6 +1931,27 @@ async def _require_admin_session(request: Request) -> dict:
     ):
         raise HTTPException(status_code=403, detail="Admin session missing or expired.")
     return caller
+
+
+@app.post("/api/admin/route-match")
+@app.post("/admin/route-match")
+async def match_admin_route(request: Request):
+    """Checks whether a requested client path matches server ADMIN_PATH without exposing the secret path."""
+    path_val = ""
+    hash_val = ""
+    try:
+        body = await request.json()
+        if isinstance(body, dict):
+            path_val = str(body.get("path") or "")
+            hash_val = str(body.get("hash") or "")
+    except Exception:
+        pass
+    norm_path = (path_val.strip().rstrip("/") or "/")
+    norm_hash = hash_val.strip().rstrip("/")
+    matched = hmac.compare_digest(norm_path, ADMIN_ROUTE_PATH) or hmac.compare_digest(
+        norm_hash, f"#{ADMIN_ROUTE_PATH}"
+    )
+    return JSONResponse(content={"matched": bool(matched)}, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/admin/unlock")
