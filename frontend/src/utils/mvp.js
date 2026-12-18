@@ -162,31 +162,36 @@ export const WEARABLE_PROVIDERS = [
     id: 'google_fit',
     name: 'Google Fit / Health Connect',
     mode: 'JSON / CSV import',
-    note: 'REST API deprecated in favor of on-device Health Connect; import exported JSON/CSV.',
+    note: 'REST API deprecated in favor of on-device Health Connect; import exported JSON or CSV.',
+    samplePayload: { steps: 9120, sleepHours: 7.8, heartRate: 63, waterLiters: 2.5 },
   },
   {
     id: 'apple_health',
     name: 'Apple HealthKit',
     mode: 'Export XML / JSON / CSV',
-    note: 'iOS-native SDK only; export from Apple Health or upload summary CSV/JSON.',
+    note: 'iOS-native SDK only; upload Apple Health export.xml or a summary CSV/JSON export.',
+    samplePayload: { steps: 8640, sleepHours: 7.4, heartRate: 61, waterLiters: 2.25 },
   },
   {
     id: 'fitbit',
     name: 'Fitbit',
     mode: 'OAuth app required · file import',
     note: 'Live cloud sync requires a registered Fitbit OAuth app; CSV/JSON import works now.',
+    samplePayload: { steps: 10340, sleepHours: 8.1, heartRate: 59, waterLiters: 2.75 },
   },
   {
     id: 'garmin',
     name: 'Garmin Connect',
     mode: 'Partner API · file import',
     note: 'Live sync requires Garmin developer credentials; CSV/JSON import works now.',
+    samplePayload: { steps: 11280, sleepHours: 7.2, heartRate: 57, waterLiters: 3.0 },
   },
   {
     id: 'samsung_health',
     name: 'Samsung Health',
     mode: 'Android SDK · file import',
     note: 'Native Android SDK required for direct sync; CSV/JSON import works now.',
+    samplePayload: { steps: 7950, sleepHours: 6.9, heartRate: 66, waterLiters: 2.0 },
   },
 ];
 
@@ -201,55 +206,227 @@ export const INITIAL_WEARABLE_STATE = {
   history: [],
 };
 
+function toCleanNumber(raw) {
+  if (raw === null || raw === undefined || typeof raw === 'boolean') return null;
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+  const cleaned = String(raw).trim().replace(/,/g, '');
+  if (!cleaned) return null;
+  const num = Number(cleaned);
+  return Number.isFinite(num) ? num : null;
+}
+
+function normalizeParsedMetrics({ steps = null, sleepHours = null, sleepMinutes = null, sleepSeconds = null, heartRate = null, waterLiters = null, waterMl = null }) {
+  const s = toCleanNumber(steps);
+  let sl = toCleanNumber(sleepHours);
+  if (sl === null) {
+    const mins = toCleanNumber(sleepMinutes);
+    const secs = toCleanNumber(sleepSeconds);
+    if (mins !== null && mins >= 0) sl = mins / 60;
+    else if (secs !== null && secs >= 0) sl = secs / 3600;
+  }
+  const hr = toCleanNumber(heartRate);
+  let wl = toCleanNumber(waterLiters);
+  const ml = toCleanNumber(waterMl);
+  if (wl === null && ml !== null && ml >= 0) {
+    wl = ml / 1000;
+  }
+
+  const out = {
+    steps: s !== null && s >= 0 ? Math.min(200000, Math.round(s)) : null,
+    sleepHours: sl !== null && sl >= 0 ? Math.min(24, Math.round(sl * 10) / 10) : null,
+    heartRate: hr !== null && hr > 0 ? Math.max(30, Math.min(240, Math.round(hr))) : null,
+    waterLiters: wl !== null && wl >= 0 ? Math.min(20, Math.round(wl * 100) / 100) : null,
+  };
+
+  if (out.steps === null && out.sleepHours === null && out.heartRate === null && out.waterLiters === null) {
+    throw new Error('No recognized metrics found (expected steps, sleep, heart rate, or water/hydration).');
+  }
+  return out;
+}
+
+function parseCsvLine(line) {
+  const cells = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        cur += '"';
+        i += 1;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === ',' && !inQuotes) {
+      cells.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+function parseAppleHealthXml(rawXml) {
+  const recordRe = /<Record\b([^>]+?)\/?>(?:<\/Record>)?/gi;
+  const attrRe = /([A-Za-z_:][\w:.-]*)\s*=\s*"([^"]*)"/g;
+  const stepByDay = {};
+  const waterByDay = {};
+  const hrByDay = {};
+  const restingHrByDay = {};
+  const sleepByDay = {};
+
+  let match;
+  let foundRecords = 0;
+  while ((match = recordRe.exec(rawXml)) !== null) {
+    foundRecords += 1;
+    const attrs = {};
+    let am;
+    attrRe.lastIndex = 0;
+    while ((am = attrRe.exec(match[1])) !== null) {
+      attrs[am[1]] = am[2];
+    }
+    const type = attrs.type || '';
+    const dateKey = (attrs.startDate || attrs.endDate || attrs.creationDate || '').slice(0, 10) || 'latest';
+    const val = toCleanNumber(attrs.value);
+
+    if (type === 'HKQuantityTypeIdentifierStepCount' && val !== null) {
+      stepByDay[dateKey] = (stepByDay[dateKey] || 0) + val;
+    } else if (type === 'HKQuantityTypeIdentifierRestingHeartRate' && val !== null) {
+      restingHrByDay[dateKey] = val;
+    } else if (type === 'HKQuantityTypeIdentifierHeartRate' && val !== null) {
+      hrByDay[dateKey] = val;
+    } else if (type === 'HKQuantityTypeIdentifierDietaryWater' && val !== null) {
+      const unit = (attrs.unit || '').toLowerCase();
+      const liters = unit === 'ml' ? val / 1000 : unit.includes('oz') ? val * 0.0295735 : val;
+      waterByDay[dateKey] = (waterByDay[dateKey] || 0) + liters;
+    } else if (type === 'HKCategoryTypeIdentifierSleepAnalysis' && attrs.startDate && attrs.endDate) {
+      const vStr = String(attrs.value || '');
+      if (!vStr || /asleep/i.test(vStr) || vStr === '1') {
+        const startMs = Date.parse(attrs.startDate);
+        const endMs = Date.parse(attrs.endDate);
+        if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
+          const hrs = (endMs - startMs) / 3600000;
+          const endDay = attrs.endDate.slice(0, 10) || dateKey;
+          sleepByDay[endDay] = (sleepByDay[endDay] || 0) + hrs;
+        }
+      }
+    }
+  }
+
+  if (foundRecords === 0) {
+    throw new Error('Unrecognized XML file: expected Apple Health export.xml <Record> entries.');
+  }
+
+  const latestVal = (map) => {
+    const keys = Object.keys(map).sort();
+    return keys.length ? map[keys[keys.length - 1]] : null;
+  };
+
+  return normalizeParsedMetrics({
+    steps: latestVal(stepByDay),
+    sleepHours: latestVal(sleepByDay),
+    heartRate: latestVal(restingHrByDay) ?? latestVal(hrByDay),
+    waterLiters: latestVal(waterByDay),
+  });
+}
+
+function pickJsonRecord(parsed) {
+  let target = parsed;
+  if (target && !Array.isArray(target) && typeof target === 'object') {
+    const nested = target.data ?? target.metrics ?? target.records ?? target.summary ?? target.daily;
+    if (nested && typeof nested === 'object') target = nested;
+  }
+  if (Array.isArray(target)) {
+    const objects = target.filter((item) => item && typeof item === 'object');
+    if (objects.length === 0) return {};
+    const dated = objects.filter((o) => o.date || o.day || o.calendarDate || o.startDate || o.timestamp);
+    if (dated.length > 0) {
+      dated.sort((a, b) =>
+        String(a.date || a.day || a.calendarDate || a.startDate || a.timestamp).localeCompare(
+          String(b.date || b.day || b.calendarDate || b.startDate || b.timestamp)
+        )
+      );
+      return dated[dated.length - 1];
+    }
+    return objects[objects.length - 1];
+  }
+  return target && typeof target === 'object' ? target : {};
+}
+
 export function parseWearableImportText(rawText) {
   const trimmed = (rawText || '').trim();
   if (!trimmed) throw new Error('File is empty.');
 
-  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-    const parsed = JSON.parse(trimmed);
-    const row = Array.isArray(parsed) ? parsed[0] || {} : parsed;
-    const steps = row.steps ?? row.daily_steps ?? row.stepCount;
-    const sleepHours = row.sleepHours ?? row.sleep_hours ?? row.sleep;
-    const heartRate = row.heartRate ?? row.resting_hr ?? row.hr;
-    const waterLiters = row.waterLiters ?? row.hydration_liters ?? row.water;
-    return {
-      steps: steps !== undefined ? Math.max(0, Math.round(Number(steps))) : null,
-      sleepHours: sleepHours !== undefined ? Math.max(0, Math.round(Number(sleepHours) * 10) / 10) : null,
-      heartRate: heartRate !== undefined ? Math.max(30, Math.round(Number(heartRate))) : null,
-      waterLiters: waterLiters !== undefined ? Math.max(0, Math.round(Number(waterLiters) * 100) / 100) : null,
-    };
+  if (trimmed.startsWith('<')) {
+    return parseAppleHealthXml(trimmed);
   }
 
-  // Simple CSV: header line + last data row (e.g. date,steps,sleep_hours,heart_rate,water_liters)
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    const parsed = JSON.parse(trimmed);
+    const row = pickJsonRecord(parsed);
+    const firstKey = (...keys) => {
+      for (const k of keys) {
+        if (row[k] !== undefined && row[k] !== null && row[k] !== '') return row[k];
+      }
+      return undefined;
+    };
+    return normalizeParsedMetrics({
+      steps: firstKey('steps', 'daily_steps', 'dailySteps', 'stepCount', 'step_count', 'totalSteps', 'total_steps'),
+      sleepHours: firstKey('sleepHours', 'sleep_hours', 'sleep', 'sleepDurationHours', 'sleepDuration'),
+      sleepMinutes: firstKey('sleepMinutes', 'sleep_minutes', 'minutesAsleep'),
+      sleepSeconds: firstKey('sleepSeconds', 'sleep_seconds', 'sleepDurationSeconds'),
+      heartRate: firstKey('restingHeartRate', 'resting_heart_rate', 'heartRate', 'heart_rate', 'resting_hr', 'hr', 'avgHr', 'avg_hr', 'bpm'),
+      waterLiters: firstKey('waterLiters', 'water_liters', 'hydration_liters', 'hydrationLiters', 'hydration', 'water'),
+      waterMl: firstKey('waterMl', 'water_ml', 'hydration_ml', 'hydrationMl', 'waterIntakeMl'),
+    });
+  }
+
   const lines = trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   if (lines.length < 2) throw new Error('CSV must include a header row and at least one data row.');
-  const headers = lines[0].split(',').map((h) => h.trim().toLowerCase());
-  const values = lines[lines.length - 1].split(',').map((v) => v.trim());
+
+  const headerKeywords = new Set([
+    'steps', 'daily_steps', 'dailysteps', 'stepcount', 'step_count', 'step count', 'total_steps',
+    'sleep', 'sleep_hours', 'sleephours', 'sleep (hrs)', 'sleep_minutes', 'sleepminutes', 'minutesasleep',
+    'hr', 'heart_rate', 'heartrate', 'heart rate', 'resting_hr', 'resting_heart_rate', 'resting heart rate', 'bpm', 'avg_hr',
+    'water', 'water_liters', 'waterliters', 'water (l)', 'hydration', 'hydration_liters', 'water_ml', 'water (ml)', 'hydration_ml',
+  ]);
+  let headerIdx = lines.findIndex((line) => parseCsvLine(line).some((c) => headerKeywords.has(c.toLowerCase())));
+  if (headerIdx < 0) headerIdx = 0;
+  if (headerIdx >= lines.length - 1) {
+    throw new Error('CSV must include at least one data row below the header row.');
+  }
+
+  const headers = parseCsvLine(lines[headerIdx]).map((h) => h.toLowerCase());
+  const values = parseCsvLine(lines[lines.length - 1]);
   const getCol = (...names) => {
     const idx = headers.findIndex((h) => names.includes(h));
-    return idx >= 0 && values[idx] !== '' ? Number(values[idx]) : NaN;
+    return idx >= 0 && values[idx] !== undefined && values[idx] !== '' ? values[idx] : null;
   };
-  const s = getCol('steps', 'daily_steps', 'stepcount');
-  const sl = getCol('sleep', 'sleep_hours', 'sleephours');
-  const hr = getCol('hr', 'heart_rate', 'heartrate', 'resting_hr');
-  const w = getCol('water', 'water_liters', 'waterliters', 'hydration');
-  return {
-    steps: Number.isFinite(s) ? Math.max(0, Math.round(s)) : null,
-    sleepHours: Number.isFinite(sl) ? Math.max(0, Math.round(sl * 10) / 10) : null,
-    heartRate: Number.isFinite(hr) ? Math.max(30, Math.round(hr)) : null,
-    waterLiters: Number.isFinite(w) ? Math.max(0, Math.round(w * 100) / 100) : null,
-  };
+
+  return normalizeParsedMetrics({
+    steps: getCol('steps', 'daily_steps', 'dailysteps', 'stepcount', 'step_count', 'step count', 'total_steps'),
+    sleepHours: getCol('sleep', 'sleep_hours', 'sleephours', 'sleep (hrs)', 'sleep_duration'),
+    sleepMinutes: getCol('sleep_minutes', 'sleepminutes', 'minutesasleep'),
+    heartRate: getCol('resting_heart_rate', 'resting heart rate', 'resting_hr', 'heart_rate', 'heartrate', 'heart rate', 'hr', 'avg_hr', 'bpm'),
+    waterLiters: getCol('water_liters', 'waterliters', 'water (l)', 'hydration_liters', 'hydration', 'water'),
+    waterMl: getCol('water_ml', 'water (ml)', 'hydration_ml'),
+  });
 }
 
 export function detectWearableConflicts(incoming, current, permissions) {
   const conflicts = [];
-  if (permissions.steps && incoming.steps !== null && incoming.steps !== current.steps) {
+  if (permissions.steps && incoming.steps !== null && typeof current.steps === 'number' && incoming.steps !== current.steps) {
     conflicts.push({ metric: 'steps', label: 'Daily steps', current: current.steps, incoming: incoming.steps, unit: 'steps' });
   }
-  if (permissions.sleep && incoming.sleepHours !== null && Math.abs(incoming.sleepHours - current.sleepHours) >= 0.25) {
+  if (permissions.sleep && incoming.sleepHours !== null && typeof current.sleepHours === 'number' && Math.abs(incoming.sleepHours - current.sleepHours) >= 0.25) {
     conflicts.push({ metric: 'sleepHours', label: 'Sleep duration', current: current.sleepHours, incoming: incoming.sleepHours, unit: 'hrs' });
   }
-  if (permissions.hydration && incoming.waterLiters !== null && Math.abs(incoming.waterLiters - current.waterLiters) >= 0.25) {
+  if (permissions.heartRate && incoming.heartRate !== null && typeof current.heartRate === 'number' && incoming.heartRate !== current.heartRate) {
+    conflicts.push({ metric: 'heartRate', label: 'Resting heart rate', current: current.heartRate, incoming: incoming.heartRate, unit: 'bpm' });
+  }
+  if (permissions.hydration && incoming.waterLiters !== null && typeof current.waterLiters === 'number' && Math.abs(incoming.waterLiters - current.waterLiters) >= 0.25) {
     conflicts.push({ metric: 'waterLiters', label: 'Hydration', current: current.waterLiters, incoming: incoming.waterLiters, unit: 'L' });
   }
   return conflicts;

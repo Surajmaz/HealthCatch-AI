@@ -301,6 +301,7 @@ export default function DashboardApp({
   const [dailySteps, setDailySteps] = usePersistentState(`${storagePrefix}_steps_${todayKey}`, 7420);
   const [todayMood, setTodayMood] = usePersistentState(`${storagePrefix}_mood_${todayKey}`, 'Steady');
   const [sleepHours, setSleepHours] = usePersistentState(`${storagePrefix}_sleep_${todayKey}`, 7.5);
+  const [restingHeartRate, setRestingHeartRate] = usePersistentState(`${storagePrefix}_hr_${todayKey}`, 64);
   const [activeCalories, setActiveCalories] = usePersistentState(`${storagePrefix}_cals_${todayKey}`, 540);
 
   // Rolling 7-day history built from persisted calendar keys + Today's live values
@@ -1398,7 +1399,7 @@ export default function DashboardApp({
                   <SectionHeader
                     label={todayFormatted}
                     title="Overview"
-                    subtitle={`${userName} · Daily targets ${userTargetSteps.toLocaleString()} steps and ${userTargetWater.toFixed(2)} L hydration`}
+                    subtitle={`${userName} · Daily targets ${userTargetSteps.toLocaleString()} steps, ${userTargetWater.toFixed(2)} L hydration · Resting HR ${restingHeartRate} bpm`}
                     action={
                       <Card style={{ padding: '12px 16px', display: 'flex', alignItems: 'center', gap: 16 }}>
                         <div>
@@ -2791,10 +2792,16 @@ export default function DashboardApp({
                 <WearablesSyncView
                   wearableState={wearableState}
                   setWearableState={setWearableState}
-                  currentMetrics={{ steps: dailySteps, sleepHours, waterLiters: waterGlasses * 0.25 }}
+                  currentMetrics={{
+                    steps: dailySteps,
+                    sleepHours,
+                    heartRate: restingHeartRate,
+                    waterLiters: waterGlasses * 0.25,
+                  }}
                   onApplyMetrics={(updates) => {
                     if (typeof updates.steps === 'number') setDailySteps(updates.steps);
                     if (typeof updates.sleepHours === 'number') setSleepHours(updates.sleepHours);
+                    if (typeof updates.heartRate === 'number') setRestingHeartRate(updates.heartRate);
                     if (typeof updates.waterLiters === 'number') setWaterGlasses(Math.max(0, Math.round(updates.waterLiters / 0.25)));
                   }}
                   isGuest={isGuest}

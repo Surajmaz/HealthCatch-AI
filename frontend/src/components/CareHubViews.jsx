@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useRef } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -13,6 +13,7 @@ import {
   Lock,
   Plus,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Trash2,
   Upload,
@@ -27,6 +28,7 @@ import {
   evaluateLabReading,
   buildScreeningRecommendations,
   WEARABLE_PROVIDERS,
+  INITIAL_WEARABLE_STATE,
   parseWearableImportText,
   detectWearableConflicts,
   downloadIcsEvent,
@@ -37,6 +39,7 @@ import {
   getNotificationPermission,
   sendLocalNotification,
 } from '../utils/mvp';
+import { downloadTextFile } from '../utils/storage';
 import {
   extractLabReport,
   createVaultShareLink,
@@ -691,6 +694,21 @@ export function FamilyProfilesView({
 }
 
 // ── 4. Wearable / Device Integrations ────────────────────────────────────
+function getDeviceState(wearableState, providerId) {
+  const fallback = INITIAL_WEARABLE_STATE.devices[providerId] || {
+    connected: false,
+    permissions: { steps: true, sleep: true, heartRate: true, hydration: false },
+    lastSync: '',
+    lastStatus: 'Not imported',
+  };
+  const saved = wearableState?.devices?.[providerId] || {};
+  return {
+    ...fallback,
+    ...saved,
+    permissions: { ...fallback.permissions, ...(saved.permissions || {}) },
+  };
+}
+
 export function WearablesSyncView({
   wearableState,
   setWearableState,
@@ -699,58 +717,151 @@ export function WearablesSyncView({
   isGuest,
   onRequireAuth,
 }) {
-  const [pendingImport, setPendingImport] = useState(null); // { providerId, incoming, conflicts }
+  const [pendingImport, setPendingImport] = useState(null); // { providerId, incoming, conflicts, source }
+  const conflictRef = useRef(null);
+
+  useEffect(() => {
+    if (pendingImport) {
+      try {
+        conflictRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      } catch {
+        // ignore environments without scrollIntoView options
+      }
+    }
+  }, [pendingImport]);
 
   const togglePermission = (providerId, key) => {
+    const dev = getDeviceState(wearableState, providerId);
+    const nextPermissions = { ...dev.permissions, [key]: !dev.permissions[key] };
     setWearableState((prev) => {
-      const dev = prev.devices[providerId];
+      const prevDev = getDeviceState(prev, providerId);
       return {
         ...prev,
         devices: {
-          ...prev.devices,
+          ...(prev?.devices || {}),
           [providerId]: {
-            ...dev,
-            permissions: { ...dev.permissions, [key]: !dev.permissions[key] },
+            ...prevDev,
+            permissions: { ...prevDev.permissions, [key]: !prevDev.permissions[key] },
           },
         },
       };
     });
+    if (pendingImport && pendingImport.providerId === providerId) {
+      const updatedConflicts = detectWearableConflicts(pendingImport.incoming, currentMetrics, nextPermissions);
+      setPendingImport(updatedConflicts.length > 0 ? { ...pendingImport, conflicts: updatedConflicts } : null);
+    }
+  };
+
+  const getPermittedFields = (incoming, perms) => {
+    const parts = [];
+    if (perms.steps && incoming.steps !== null) parts.push(`${incoming.steps.toLocaleString()} steps`);
+    if (perms.sleep && incoming.sleepHours !== null) parts.push(`${incoming.sleepHours}h sleep`);
+    if (perms.heartRate && incoming.heartRate !== null) parts.push(`${incoming.heartRate} bpm`);
+    if (perms.hydration && incoming.waterLiters !== null) parts.push(`${incoming.waterLiters} L water`);
+    return parts;
   };
 
   const applyImported = (providerId, incoming, strategy = 'incoming') => {
-    const dev = wearableState.devices[providerId];
+    const dev = getDeviceState(wearableState, providerId);
     const perms = dev.permissions;
+    const summaryParts = getPermittedFields(incoming, perms);
+    if (summaryParts.length === 0) {
+      toast('Enable at least one matching metric permission before importing', 'error');
+      setPendingImport(null);
+      return;
+    }
+
     const updates = {};
-    if (perms.steps && incoming.steps !== null) {
-      updates.steps = strategy === 'average' ? Math.round((currentMetrics.steps + incoming.steps) / 2) : strategy === 'current' ? currentMetrics.steps : incoming.steps;
+    if (strategy !== 'current') {
+      if (perms.steps && incoming.steps !== null) {
+        updates.steps = strategy === 'average'
+          ? Math.round((currentMetrics.steps + incoming.steps) / 2)
+          : incoming.steps;
+      }
+      if (perms.sleep && incoming.sleepHours !== null) {
+        updates.sleepHours = strategy === 'average'
+          ? Math.round(((currentMetrics.sleepHours + incoming.sleepHours) / 2) * 10) / 10
+          : incoming.sleepHours;
+      }
+      if (perms.heartRate && incoming.heartRate !== null) {
+        const baseHr = typeof currentMetrics.heartRate === 'number' ? currentMetrics.heartRate : incoming.heartRate;
+        updates.heartRate = strategy === 'average'
+          ? Math.round((baseHr + incoming.heartRate) / 2)
+          : incoming.heartRate;
+      }
+      if (perms.hydration && incoming.waterLiters !== null) {
+        updates.waterLiters = strategy === 'average'
+          ? Math.round(((currentMetrics.waterLiters + incoming.waterLiters) / 2) * 100) / 100
+          : incoming.waterLiters;
+      }
+      if (Object.keys(updates).length > 0) {
+        onApplyMetrics(updates);
+      }
     }
-    if (perms.sleep && incoming.sleepHours !== null) {
-      updates.sleepHours = strategy === 'average' ? Math.round(((currentMetrics.sleepHours + incoming.sleepHours) / 2) * 10) / 10 : strategy === 'current' ? currentMetrics.sleepHours : incoming.sleepHours;
-    }
-    if (perms.hydration && incoming.waterLiters !== null) {
-      updates.waterLiters = strategy === 'average' ? Math.round(((currentMetrics.waterLiters + incoming.waterLiters) / 2) * 100) / 100 : strategy === 'current' ? currentMetrics.waterLiters : incoming.waterLiters;
-    }
-    onApplyMetrics(updates);
+
     const stamp = new Date().toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    const nextStatus = strategy === 'current' ? 'Kept local' : strategy === 'average' ? 'Averaged' : 'Imported';
+    const providerName = WEARABLE_PROVIDERS.find((p) => p.id === providerId)?.name || providerId;
     setWearableState((prev) => ({
       devices: {
-        ...prev.devices,
-        [providerId]: { ...prev.devices[providerId], connected: true, lastSync: stamp, lastStatus: strategy === 'current' ? 'Kept local' : 'Imported' },
+        ...(prev?.devices || {}),
+        [providerId]: { ...getDeviceState(prev, providerId), connected: true, lastSync: stamp, lastStatus: nextStatus },
       },
-      history: [{ id: `imp-${Date.now()}`, providerId, time: stamp, summary: `steps=${incoming.steps ?? '—'}, sleep=${incoming.sleepHours ?? '—'}h` }, ...(prev.history || []).slice(0, 7)],
+      history: [
+        {
+          id: `imp-${Date.now()}`,
+          providerId,
+          providerName,
+          time: stamp,
+          status: nextStatus,
+          summary: strategy === 'current' ? `Kept local (${summaryParts.join(' · ')})` : summaryParts.join(' · '),
+        },
+        ...(prev?.history || []).slice(0, 7),
+      ],
     }));
     setPendingImport(null);
-    toast(`Updated vitals from ${WEARABLE_PROVIDERS.find((p) => p.id === providerId)?.name || providerId}`);
+    toast(
+      strategy === 'current'
+        ? `Kept local vitals (${providerName} marked synced)`
+        : `Updated vitals from ${providerName}`
+    );
   };
 
-  const runImport = (providerId, incoming) => {
-    const perms = wearableState.devices[providerId].permissions;
+  const runImport = (providerId, incoming, source = 'file') => {
+    if (isGuest) {
+      onRequireAuth('syncing wearable device metrics');
+      return;
+    }
+    const dev = getDeviceState(wearableState, providerId);
+    const perms = dev.permissions;
+    if (getPermittedFields(incoming, perms).length === 0) {
+      toast('Enable at least one matching metric (Steps, Sleep, Heart rate, Hydration) before syncing', 'error');
+      return;
+    }
     const conflicts = detectWearableConflicts(incoming, currentMetrics, perms);
     if (conflicts.length > 0) {
-      setPendingImport({ providerId, incoming, conflicts });
+      setPendingImport({ providerId, incoming, conflicts, source });
       return;
     }
     applyImported(providerId, incoming, 'incoming');
+  };
+
+  const handleDisconnect = (providerId) => {
+    const providerName = WEARABLE_PROVIDERS.find((p) => p.id === providerId)?.name || providerId;
+    setWearableState((prev) => {
+      const prevDev = getDeviceState(prev, providerId);
+      return {
+        ...prev,
+        devices: {
+          ...(prev?.devices || {}),
+          [providerId]: { ...prevDev, connected: false, lastSync: '', lastStatus: 'Not imported' },
+        },
+      };
+    });
+    if (pendingImport?.providerId === providerId) {
+      setPendingImport(null);
+    }
+    toast(`Reset sync state for ${providerName}`);
   };
 
   const handleFileImport = async (providerId, e) => {
@@ -764,61 +875,130 @@ export function WearablesSyncView({
     try {
       const text = await file.text();
       const incoming = parseWearableImportText(text);
-      runImport(providerId, incoming);
+      runImport(providerId, incoming, 'file');
     } catch (err) {
-      toast(err.message || 'Could not parse CSV/JSON import', 'error');
+      toast(err.message || 'Could not parse XML/CSV/JSON import', 'error');
     }
   };
+
+  const handleDownloadTemplate = () => {
+    const today = new Date().toISOString().split('T')[0];
+    const sample = [
+      'date,steps,sleep_hours,heart_rate,water_liters',
+      `${today},9450,7.7,61,2.5`,
+    ].join('\n');
+    downloadTextFile('HealthCatch_Wearable_Sample.csv', sample);
+    toast('Downloaded sample wearable CSV template');
+  };
+
+  const pendingProviderName = pendingImport
+    ? WEARABLE_PROVIDERS.find((p) => p.id === pendingImport.providerId)?.name || pendingImport.providerId
+    : '';
 
   return (
     <div style={{ maxWidth: 1080, margin: '0 auto' }}>
       <SectionHeader
         label="Devices & sync"
         title="Wearable integrations"
-        subtitle="Manage permissions, import CSV/JSON exports, and resolve data conflicts across Google Fit, Apple HealthKit, Fitbit, Garmin, and Samsung Health"
+        subtitle="Manage permissions, import XML/CSV/JSON exports, and resolve data conflicts across Google Fit, Apple HealthKit, Fitbit, Garmin, and Samsung Health"
+        action={
+          <button type="button" onClick={handleDownloadTemplate} style={btnSecondary}>
+            <Download size={14} strokeWidth={1.5} />
+            <span>Sample CSV</span>
+          </button>
+        }
       />
 
-      {pendingImport && (
-        <Card className="hc-enter" style={{ marginBottom: 16, borderColor: 'var(--warning)' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
-            <AlertTriangle size={16} strokeWidth={1.6} style={{ color: 'var(--warning)' }} />
-            <h4 style={{ fontSize: 14, fontWeight: 500, margin: 0 }}>Sync conflict detected</h4>
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 12 }}>
-            {pendingImport.conflicts.map((c) => (
-              <div key={c.metric} className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                {c.label}: local <strong>{c.current} {c.unit}</strong> vs. wearable <strong>{c.incoming} {c.unit}</strong>
-              </div>
-            ))}
-          </div>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <button type="button" onClick={() => applyImported(pendingImport.providerId, pendingImport.incoming, 'incoming')} style={btnPrimary}>
-              Use wearable values
-            </button>
-            <button type="button" onClick={() => applyImported(pendingImport.providerId, pendingImport.incoming, 'average')} style={btnSecondary}>
-              Average values
-            </button>
-            <button type="button" onClick={() => applyImported(pendingImport.providerId, pendingImport.incoming, 'current')} style={btnSecondary}>
-              Keep local values
-            </button>
-          </div>
+      {/* Live Synced Daily Vitals Bar */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10, marginBottom: 16 }}>
+        <Card style={{ padding: '10px 14px' }}>
+          <p className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)', margin: 0 }}>Synced steps</p>
+          <p className="tabular" style={{ fontSize: 18, fontWeight: 600, margin: '2px 0 0' }}>{Number(currentMetrics.steps || 0).toLocaleString()}</p>
         </Card>
+        <Card style={{ padding: '10px 14px' }}>
+          <p className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)', margin: 0 }}>Sleep duration</p>
+          <p className="tabular" style={{ fontSize: 18, fontWeight: 600, margin: '2px 0 0' }}>{currentMetrics.sleepHours ?? 0} hrs</p>
+        </Card>
+        <Card style={{ padding: '10px 14px' }}>
+          <p className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)', margin: 0 }}>Resting heart rate</p>
+          <p className="tabular" style={{ fontSize: 18, fontWeight: 600, margin: '2px 0 0' }}>{currentMetrics.heartRate ?? '—'} bpm</p>
+        </Card>
+        <Card style={{ padding: '10px 14px' }}>
+          <p className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)', margin: 0 }}>Hydration</p>
+          <p className="tabular" style={{ fontSize: 18, fontWeight: 600, margin: '2px 0 0' }}>{Number(currentMetrics.waterLiters || 0).toFixed(2)} L</p>
+        </Card>
+      </div>
+
+      {pendingImport && (
+        <div ref={conflictRef}>
+          <Card className="hc-enter" style={{ marginBottom: 16, borderColor: 'var(--warning)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <AlertTriangle size={16} strokeWidth={1.6} style={{ color: 'var(--warning)' }} />
+                <h4 style={{ fontSize: 14, fontWeight: 500, margin: 0 }}>Sync conflict detected · {pendingProviderName}</h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingImport(null)}
+                aria-label="Cancel conflict resolution"
+                style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: 2 }}
+              >
+                <X size={15} strokeWidth={1.6} />
+              </button>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 12 }}>
+              {pendingImport.conflicts.map((c) => (
+                <div key={c.metric} className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                  {c.label}: local <strong>{c.current} {c.unit}</strong> vs. wearable <strong>{c.incoming} {c.unit}</strong>
+                </div>
+              ))}
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button type="button" onClick={() => applyImported(pendingImport.providerId, pendingImport.incoming, 'incoming')} style={btnPrimary}>
+                Use wearable values
+              </button>
+              <button type="button" onClick={() => applyImported(pendingImport.providerId, pendingImport.incoming, 'average')} style={btnSecondary}>
+                Average values
+              </button>
+              <button type="button" onClick={() => applyImported(pendingImport.providerId, pendingImport.incoming, 'current')} style={btnSecondary}>
+                Keep local values
+              </button>
+            </div>
+          </Card>
+        </div>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))', gap: 16 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(290px, 100%), 1fr))', gap: 16 }}>
         {WEARABLE_PROVIDERS.map((prov) => {
-          const state = wearableState.devices[prov.id] || { connected: false, permissions: {}, lastSync: '', lastStatus: 'Not imported' };
+          const state = getDeviceState(wearableState, prov.id);
+          const isApple = prov.id === 'apple_health';
+          const acceptTypes = isApple
+            ? '.xml,.csv,.json,text/xml,application/xml,text/csv,application/json'
+            : '.csv,.json,text/csv,application/json';
           return (
-            <Card key={prov.id} style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 12 }}>
+            <Card key={prov.id} style={{ minWidth: 0, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 12 }}>
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <Watch size={16} strokeWidth={1.6} style={{ color: state.connected ? 'var(--positive)' : 'var(--text-muted)' }} />
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                    <Watch size={16} strokeWidth={1.6} style={{ color: state.connected ? 'var(--positive)' : 'var(--text-muted)', flexShrink: 0 }} />
                     <h4 style={{ fontSize: 14.5, fontWeight: 500, margin: 0 }}>{prov.name}</h4>
                   </div>
-                  <span className="mono" style={{ fontSize: 10.5, color: state.connected ? 'var(--positive)' : 'var(--text-muted)' }}>
-                    {state.lastStatus}
-                  </span>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                    <span className="mono" style={{ fontSize: 10.5, color: state.connected ? 'var(--positive)' : 'var(--text-muted)' }}>
+                      {state.lastStatus}
+                    </span>
+                    {state.connected && !isGuest && (
+                      <button
+                        type="button"
+                        onClick={() => handleDisconnect(prov.id)}
+                        title={`Reset ${prov.name} connection`}
+                        aria-label={`Reset ${prov.name} sync state`}
+                        style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: 2, display: 'inline-flex' }}
+                      >
+                        <RotateCcw size={12} strokeWidth={1.6} />
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <p className="mono" style={{ fontSize: 11, color: 'var(--accent)', margin: '6px 0 4px' }}>{prov.mode}</p>
                 <p style={{ fontSize: 12, color: 'var(--text-secondary)', margin: 0, lineHeight: 1.45 }}>{prov.note}</p>
@@ -850,17 +1030,17 @@ export function WearablesSyncView({
                 ) : (
                   <label style={{ ...btnSecondary, flex: 1, cursor: 'pointer' }}>
                     <Upload size={13} strokeWidth={1.5} />
-                    <span>Import CSV/JSON</span>
-                    <input type="file" accept=".csv,.json,application/json,text/csv" onChange={(e) => handleFileImport(prov.id, e)} style={{ display: 'none' }} />
+                    <span>{isApple ? 'Import XML/CSV' : 'Import CSV/JSON'}</span>
+                    <input type="file" accept={acceptTypes} onChange={(e) => handleFileImport(prov.id, e)} style={{ display: 'none' }} />
                   </label>
                 )}
                 <button
                   type="button"
-                  onClick={() => runImport(prov.id, { steps: 9120, sleepHours: 7.8, heartRate: 63, waterLiters: 2.5 })}
-                  style={btnSecondary}
+                  onClick={() => runImport(prov.id, prov.samplePayload || { steps: 9120, sleepHours: 7.8, heartRate: 63, waterLiters: 2.5 }, 'sample')}
+                  style={{ ...btnSecondary, opacity: isGuest ? 0.65 : 1 }}
                   title="Run a sample wearable sync payload to test conflict resolution"
                 >
-                  <RefreshCw size={13} strokeWidth={1.5} />
+                  {isGuest ? <Lock size={13} strokeWidth={1.6} /> : <RefreshCw size={13} strokeWidth={1.5} />}
                   <span>Test sync</span>
                 </button>
               </div>
@@ -868,6 +1048,56 @@ export function WearablesSyncView({
           );
         })}
       </div>
+
+      {(wearableState?.history || []).length > 0 && (
+        <Card style={{ marginTop: 16 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+            <h4 style={{ fontSize: 14, fontWeight: 500, margin: 0 }}>Recent sync history</h4>
+            {!isGuest && (
+              <button
+                type="button"
+                onClick={() => {
+                  setWearableState((prev) => ({ ...prev, history: [] }));
+                  toast('Cleared wearable sync history');
+                }}
+                style={{ ...btnSecondary, height: 28, padding: '0 10px', fontSize: 11.5 }}
+              >
+                Clear log
+              </button>
+            )}
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {wearableState.history.map((item) => (
+              <div
+                key={item.id}
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: 8,
+                  padding: '8px 10px',
+                  borderRadius: 8,
+                  background: 'var(--bg-page)',
+                  border: '1px solid var(--border-hairline)',
+                }}
+              >
+                <div>
+                  <span style={{ fontSize: 12.5, fontWeight: 500 }}>
+                    {item.providerName || WEARABLE_PROVIDERS.find((p) => p.id === item.providerId)?.name || item.providerId}
+                  </span>
+                  <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginLeft: 8 }}>
+                    {item.summary}
+                  </span>
+                </div>
+                <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                  {item.status ? `${item.status} · ` : ''}{item.time}
+                </span>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
     </div>
   );
 }
